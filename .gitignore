@@ -1,0 +1,19 @@
+node_modules/
+dist/
+coverage/
+*.log
+
+# secrets
+.env
+.env.*
+!.env.example
+
+# private working files
+BRIEF.md
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+PROMPT*.md
+*prompt*.md
+*.prompt
+prompts/

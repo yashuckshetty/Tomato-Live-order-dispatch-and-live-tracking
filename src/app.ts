@@ -6,7 +6,13 @@ import type { Config } from './config.js';
 import { closeContext, createContext, type Ctx } from './context.js';
 import { registerErrorHandling } from './errors.js';
 import { authRoutes } from './modules/auth/routes.js';
+import { startDispatch } from './modules/dispatch/worker.js';
 import { evalRoutes } from './modules/eval/routes.js';
+import { orderRoutes } from './modules/orders/routes.js';
+import { paymentRoutes } from './modules/payments/routes.js';
+import { riderRoutes } from './modules/riders/routes.js';
+import { supportRoutes } from './modules/support/routes.js';
+import { trackingRoutes } from './modules/tracking/routes.js';
 
 export type App = FastifyInstance;
 
@@ -37,7 +43,14 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
   });
 
   const ctx = createContext(cfg, app.log as FastifyBaseLogger);
-  app.addHook('onClose', () => closeContext(ctx));
+  let stopDispatch = async () => {};
+  app.addHook('onReady', async () => {
+    stopDispatch = startDispatch(ctx);
+  });
+  app.addHook('onClose', async () => {
+    await stopDispatch();
+    await closeContext(ctx);
+  });
 
   await app.register(swagger, {
     openapi: {
@@ -69,6 +82,11 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
   });
 
   authRoutes(app, ctx);
+  orderRoutes(app, ctx);
+  paymentRoutes(app, ctx);
+  riderRoutes(app, ctx);
+  trackingRoutes(app, ctx);
+  supportRoutes(app, ctx);
   if (cfg.EVAL_HOOKS_ENABLED) evalRoutes(app, ctx);
   return { app, ctx };
 }

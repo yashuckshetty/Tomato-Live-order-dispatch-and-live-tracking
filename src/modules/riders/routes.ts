@@ -42,7 +42,7 @@ export function riderRoutes(app: App, ctx: Ctx) {
       const { id } = req.params;
       const { lat, lng } = req.body;
       const cameOnline = await savePing(ctx, id, { lat, lng });
-      if (cameOnline) await ctx.queue.add({ type: 'wake' });
+      if (cameOnline) await ctx.queue.add({ type: 'wake', riderId: id });
 
       const position = { lat, lng, at: Date.now(), online: true };
       for (const order of await activeOrders(ctx, id)) {

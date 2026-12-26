@@ -4,7 +4,7 @@ import type { Config } from '../../config.js';
 import { connectRedis } from '../../context.js';
 
 export type DispatchJob =
-  | { type: 'wake' } // an order became READY, a slot was freed, or a rider came online
+  | { type: 'wake'; riderId?: string } // an order became READY, or this rider came online or has a free slot again
   | { type: 'expire-offer'; orderId: string; offerId: string };
 
 const NAME = 'dispatch';

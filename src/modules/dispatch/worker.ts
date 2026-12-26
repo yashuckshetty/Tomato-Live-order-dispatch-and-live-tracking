@@ -1,13 +1,14 @@
 import type { Ctx } from '../../context.js';
 import { removeSilentRiders } from '../riders/locations.js';
 import type { DispatchJob } from './queue.js';
-import { dispatchWaiting, expireOffer, expireOverdueOffers } from './service.js';
+import { dispatchWaiting, expireOffer, expireOverdueOffers, retryOrdersNear } from './service.js';
 
 const SWEEP_MS = 1000;
 
 export function startDispatch(ctx: Ctx): () => Promise<void> {
   ctx.queue.startWorker(async (job: DispatchJob) => {
     if (job.type === 'expire-offer' && !(await expireOffer(ctx, job.orderId, job.offerId))) return;
+    if (job.type === 'wake' && job.riderId) await retryOrdersNear(ctx, job.riderId);
     await dispatchWaiting(ctx);
   });
 

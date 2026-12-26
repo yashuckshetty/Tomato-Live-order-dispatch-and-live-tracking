@@ -4,45 +4,69 @@ import { inTx, type Tx } from '../../db.js';
 import { conflict, notFound } from '../../errors.js';
 import type { LatLng } from '../../geo.js';
 import { addEvent, announce, loadOrder, type Order } from '../orders/service.js';
-import { nearbyRiders, type NearbyRider } from '../riders/locations.js';
+import { getPosition, nearbyRiders, type NearbyRider } from '../riders/locations.js';
 import { releaseSlot, reserveSlot } from './slots.js';
 
-const RETRY_NO_RIDER_SECONDS = 2;
 const RETRY_ALL_TRIED_SECONDS = 5;
 const SYSTEM = { role: 'system' };
 
-/** Gives every waiting order an offer if a rider is free. Safe to run in any number of workers at once. */
+/**
+ * Gives every waiting order an offer if a rider is free. Safe to run in any number of workers at once.
+ * Orders with a real chance go first, oldest first: new ones, and ones whose situation just changed.
+ * Orders that found no rider last time (NO_RIDER) come after them, once each per pass, so that a pile of
+ * hopeless orders cannot hold up the rest.
+ */
 export async function dispatchWaiting(ctx: Ctx) {
-  // Something may have freed a rider, so let the oldest waiting orders retry now. This is what stops a
-  // newly READY order from overtaking one that has been waiting.
-  await ctx.db.query(`
-    UPDATE orders SET next_dispatch_at = clock_timestamp() WHERE id IN (
-      SELECT id FROM orders
-      WHERE status = 'READY' AND rider_id IS NULL AND dispatch_note = 'NO_RIDER'
-        AND next_dispatch_at > clock_timestamp() AND next_dispatch_at < 'infinity'
-      ORDER BY ready_at, id LIMIT 20 FOR UPDATE SKIP LOCKED)`);
+  // As text: a JavaScript date would lose the microseconds.
+  const { rows } = await ctx.db.query('SELECT clock_timestamp()::text AS now');
   for (let i = 0; i < 1000; i++) {
-    if (!(await dispatchOldest(ctx))) return;
+    if (!(await dispatchNext(ctx, rows[0].now))) return;
   }
 }
 
+/**
+ * A rider has just become available, so the oldest orders waiting near them get their turn now. This is
+ * also what stops a new order from overtaking one that has been waiting there.
+ */
+export async function retryOrdersNear(ctx: Ctx, riderId: string) {
+  const at = await getPosition(ctx, riderId);
+  if (!at?.online) return;
+  // A box is enough here: dispatch itself measures the exact distance.
+  const lat = ctx.cfg.DISPATCH_RADIUS_M / 111_195;
+  const lng = lat / Math.max(0.01, Math.cos((at.lat * Math.PI) / 180));
+  await ctx.db.query(
+    `UPDATE orders SET next_dispatch_at = clock_timestamp(), dispatch_note = NULL WHERE id IN (
+       SELECT o.id FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+       WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.dispatch_note = 'NO_RIDER'
+         AND r.lat BETWEEN $1 AND $2 AND r.lng BETWEEN $3 AND $4
+       ORDER BY o.ready_at, o.id LIMIT 20 FOR UPDATE OF o SKIP LOCKED)`,
+    [at.lat - lat, at.lat + lat, at.lng - lng, at.lng + lng],
+  );
+}
+
 /** Handles one order in one transaction. Returns false when no order is due. */
-async function dispatchOldest(ctx: Ctx): Promise<boolean> {
+async function dispatchNext(ctx: Ctx, passStart: string): Promise<boolean> {
   const result = await inTx(ctx.db, async (tx) => {
     // SKIP LOCKED: a row another worker is handling is passed over, so no order is handled twice at once.
-    const { rows } = await tx.query(`
-      SELECT o.id, o.dispatch_round, r.lat, r.lng FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
-      WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.next_dispatch_at <= clock_timestamp()
-      ORDER BY o.ready_at, o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`);
+    const { rows } = await tx.query(
+      `SELECT o.id, o.dispatch_round, r.lat, r.lng, extract(epoch FROM clock_timestamp() - o.ready_at)::float AS waited
+       FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
+       WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.next_dispatch_at <= clock_timestamp()
+         AND (o.dispatch_note IS DISTINCT FROM 'NO_RIDER' OR o.next_dispatch_at <= $1::timestamptz)
+       ORDER BY (o.dispatch_note IS NOT DISTINCT FROM 'NO_RIDER'), o.ready_at, o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`,
+      [passStart],
+    );
     const order = rows[0];
     if (!order) return null;
 
     const pick = await reserveNearest(ctx, tx, order.id, order.dispatch_round, { lat: order.lat, lng: order.lng });
     if (!pick.rider) {
-      // Nobody can take it now. Step aside briefly so orders behind this one get their turn.
+      // Nobody can take it now. retryOrdersNear brings it back when a rider becomes available; this timer only
+      // covers riders who drive into range, so it can slow down from 2s to 30s as the order gets older.
+      const backoff = Math.min(30, Math.max(2, order.waited / 10));
       const [note, wait, round] = pick.allTried
         ? ['ALL_TRIED', RETRY_ALL_TRIED_SECONDS, order.dispatch_round + 1]
-        : ['NO_RIDER', RETRY_NO_RIDER_SECONDS, order.dispatch_round];
+        : ['NO_RIDER', backoff, order.dispatch_round];
       await tx.query(
         `UPDATE orders SET dispatch_note = $2, dispatch_round = $3, next_dispatch_at = clock_timestamp() + make_interval(secs => $4) WHERE id = $1`,
         [order.id, note, round, wait],
@@ -150,7 +174,7 @@ export async function declineOffer(ctx: Ctx, riderId: string, offerId: string) {
     if (status !== 'pending' || late) throw conflict(...(OFFER_CLOSED[status] ?? OFFER_CLOSED.expired));
     await closeOffer(tx, order.id, offerId, riderId, 'declined');
   });
-  await ctx.queue.add({ type: 'wake' });
+  await ctx.queue.add({ type: 'wake', riderId });
 }
 
 /** Ends a pending offer without an accept: frees the slot and makes the order due for the next rider. */
@@ -163,16 +187,18 @@ async function closeOffer(tx: Tx, orderId: string, offerId: string, riderId: str
 
 /** Does nothing if the offer was already answered or is not due yet. */
 export async function expireOffer(ctx: Ctx, orderId: string, offerId: string): Promise<boolean> {
-  return inTx(ctx.db, async (tx) => {
+  const riderId = await inTx(ctx.db, async (tx) => {
     await tx.query('SELECT 1 FROM orders WHERE id = $1 FOR UPDATE', [orderId]);
     const { rows } = await tx.query(
       `SELECT rider_id FROM offers WHERE id = $1 AND status = 'pending' AND expires_at <= clock_timestamp() FOR UPDATE`,
       [offerId],
     );
-    if (!rows[0]) return false;
+    if (!rows[0]) return null;
     await closeOffer(tx, orderId, offerId, rows[0].rider_id, 'expired');
-    return true;
+    return rows[0].rider_id as string;
   });
+  if (riderId) await retryOrdersNear(ctx, riderId);
+  return riderId !== null;
 }
 
 export async function expireOverdueOffers(ctx: Ctx) {

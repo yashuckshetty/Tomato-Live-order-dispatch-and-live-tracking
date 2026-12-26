@@ -141,7 +141,7 @@ const TIMESTAMP: Partial<Record<Status, string>> = {
 };
 
 export async function moveOrder(ctx: Ctx, id: string, to: Status, actor: Actor): Promise<Order> {
-  const order = await inTx(ctx.db, async (tx) => {
+  const { order, freedRider } = await inTx(ctx.db, async (tx) => {
     // Everything below happens under the order's row lock, so two moves can never interleave.
     const o = await loadOrder(tx, id, true);
     assertOwner(o, actor);
@@ -160,14 +160,18 @@ export async function moveOrder(ctx: Ctx, id: string, to: Status, actor: Actor):
        WHERE id = $1`,
       [id, to],
     );
-    if (to === 'CANCELLED') await cancelPendingOffer(tx, id);
-    if ((to === 'CANCELLED' || to === 'DELIVERED') && o.rider_id) await releaseSlot(tx, o.rider_id);
+    let freedRider: string | undefined;
+    if (to === 'CANCELLED') freedRider = await cancelPendingOffer(tx, id);
+    if ((to === 'CANCELLED' || to === 'DELIVERED') && o.rider_id) {
+      await releaseSlot(tx, o.rider_id);
+      freedRider = o.rider_id;
+    }
     await addEvent(tx, id, to, actor);
-    return loadOrder(tx, id);
+    return { order: await loadOrder(tx, id), freedRider };
   });
 
   await announce(ctx, order);
   // The request only signals. The worker finds the rider.
-  if (['READY', 'DELIVERED', 'CANCELLED'].includes(to)) await ctx.queue.add({ type: 'wake' });
+  if (to === 'READY' || freedRider) await ctx.queue.add({ type: 'wake', riderId: freedRider });
   return order;
 }

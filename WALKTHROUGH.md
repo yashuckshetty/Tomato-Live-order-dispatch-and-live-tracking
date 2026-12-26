@@ -20,7 +20,7 @@
 1. `POST /api/orders` claims the idempotency key and inserts the order in one transaction.
 2. The signed webhook marks it paid. The restaurant moves it to ACCEPTED, then READY.
 3. The READY request commits `next_dispatch_at = now` and adds a `wake` job. It does not look for a rider.
-4. A worker locks the oldest due order, asks Redis for nearby online riders, takes a capacity slot and inserts an offer. It also schedules an `expire-offer` job for 30 seconds later.
+4. A worker locks the next due order, asks Redis for nearby online riders, takes a capacity slot and inserts an offer. It also schedules an `expire-offer` job for 30 seconds later.
 5. The rider accepts. The order gets `rider_id`, and an event goes out over Redis pub/sub.
 6. Every ping updates Redis and sends `location` and `eta` events to the customers of the orders that rider is carrying.
 
@@ -56,7 +56,7 @@ They get `409 OFFER_EXPIRED`, and nothing changes.
 50,000 orders a day averages 0.6 per second, or a few per second at peak. At 10 times that:
 
 1. **Postgres connections and row locks** go first. Each dispatch is a short transaction and each instance has 15 connections. Fix: PgBouncer, and dispatch split by city zone.
-2. **The oldest-first scan** gets slow if thousands of orders wait at once, because each waiting order runs its own GEO query on every retry. Fix: match a zone's waiting orders and free riders in one batch.
+2. **Retries of waiting orders** get expensive if thousands wait at once, because each one runs its own GEO query. They back off to 30 seconds, but every order is still handled alone. Fix: match a zone's waiting orders and free riders in one batch.
 3. **Open SSE connections** use memory in each instance. Fix: move the tracking module to its own instances. It already works through Redis pub/sub, so nothing else changes.
 
 ## Other likely questions
@@ -77,7 +77,9 @@ They get `409 OFFER_EXPIRED`, and nothing changes.
 
 **What if Postgres restarts?** The free host puts the database to sleep every few minutes, so this happens in practice. In `src/db.ts`, a transaction whose connection is lost before COMMIT was sent has been rolled back, so it runs again, for up to 8 seconds. Once COMMIT has been sent, the outcome is unknown, so it is not retried: the client gets 503, and repeating the request is safe for orders, payments and accepts. Every query also has a 2.5 second limit, because a sleeping database can leave a connection dead without closing it, and a query on it would wait forever. `tests/database-restart.test.ts` covers both: it kills every connection repeatedly while orders flow, and it freezes connections through a proxy.
 
-**What did the live tests find that local tests did not?** Four bugs. A 15-minute idle test showed that the sweep could stop for good, waiting on a dead database connection, so expired offers were never sent to another rider; `/health` now shows `last_sweep_s`. A database restart crashed the app, because losing a connection in use emits an error event that nothing listened to. An empty POST sent over HTTP/2 got a 415, because the proxy forwards it as an empty chunked body. And the AI's free quota ran out after three questions, because each question used three requests.
+**What did the live tests find that local tests did not?** Four bugs. About 200 abandoned test orders, retried every 2 seconds and oldest first, starved the newest ones; see the next answer. A database restart crashed the app, because losing a connection in use emits an error event that nothing listened to. An empty POST sent over HTTP/2 got a 415, because the proxy forwards it as an empty chunked body. And the AI's free quota ran out after three questions, because each question used three requests.
+
+**How do you stop old orders from blocking new ones, and new ones from overtaking old ones?** New orders, and orders whose situation just changed, go first, oldest first. Orders that found no rider last time come after them, once per pass, and retry less often as they age (2 to 30 seconds). When a rider becomes available, `retryOrdersNear` moves the oldest orders waiting near that rider to the front. `tests/dispatch-backlog.test.ts` runs this with 3,000 hopeless orders. The gap: if a rider who is already online drives into range of a waiting order, a new order there can get that rider first.
 
 **How is the ETA computed?** Remaining prep, plus rider to restaurant, plus restaurant to drop-off, plus 2 minutes for handover. Travel is straight-line distance x 1.3 at 20 km/h. It is a rough estimate and ignores traffic. A routing service would replace `travelSeconds`.
 

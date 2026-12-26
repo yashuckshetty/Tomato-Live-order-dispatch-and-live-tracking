@@ -85,7 +85,7 @@ const CLAIMS: [RegExp, (f: Required<Facts>) => boolean][] = [
   [/\b(being assigned|assigning|(finding|looking for|searching for|waiting for) (a|another|the next|an available) rider)\b/i, (f) => f.status.status === 'READY' && !f.status.rider_assigned],
 ];
 
-const NEGATED = /\bnot\b|n['\u2019]t\b/i;
+const NEGATED = /\b(no|not|cannot)\b|n['\u2019]t\b/i;
 /** "will be delivered in 10 minutes", "once it is picked up": fine for a step that is still to come. */
 const FUTURE = /\b(yet to|will|should|expected|estimated|once|until|before|when|after)\b/i;
 const IS_STEP = /delivered|picked|ready|prepar/;

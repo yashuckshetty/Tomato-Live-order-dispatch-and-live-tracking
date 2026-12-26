@@ -64,10 +64,10 @@ it('replaces LLM answers that invent a status, a time or a refund, or that skip 
 
 it('accepts harmless wording about what has not happened yet, but not a hidden false claim', async () => {
   const order = await s.ready(customer, restaurant);
-  for (reply of ['Your food is ready. It has not been picked up yet.', "It hasn't been delivered.", 'It will be delivered once it is picked up.']) {
+  for (reply of ['Your food is ready. It has not been picked up yet.', "It hasn't been delivered.", 'It will be delivered once it is picked up.', 'No rider has been assigned yet.', 'We cannot start preparing it again.']) {
     expect((await ask('Where is it?', order.id)).body.source, reply).toBe('llm');
   }
-  for (reply of ['It is not late and was delivered.', 'Do not worry, it was delivered.', 'The food is not ready.', 'It is not on schedule.', 'It will not be delivered.', 'It will be cancelled.']) {
+  for (reply of ['It is not late and was delivered.', 'No problem, it was delivered.', 'Do not worry, it was delivered.', 'The food is not ready.', 'It is not on schedule.', 'It will not be delivered.', 'It will be cancelled.']) {
     expect((await ask('Where is it?', order.id)).body.source, reply).toBe('template');
   }
 });

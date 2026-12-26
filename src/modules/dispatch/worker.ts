@@ -21,6 +21,7 @@ export function startDispatch(ctx: Ctx): () => Promise<void> {
     await step('expire', () => expireOverdueOffers(ctx));
     await step('dispatch', () => dispatchWaiting(ctx));
     await step('offline', () => removeSilentRiders(ctx));
+    ctx.lastSweepAt = Date.now();
   };
   const loop = () => {
     if (stopped) return;

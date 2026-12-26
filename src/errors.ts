@@ -51,7 +51,7 @@ export function registerErrorHandling(app: FastifyInstance) {
       return reply.code(400).send(body('VALIDATION_ERROR', 'Text contains characters that cannot be stored'));
     }
     countFault(err);
-    if (isDbUnavailable(err) || err.name === 'MaxRetriesPerRequestError') {
+    if (isDbUnavailable(err) || err.name === 'MaxRetriesPerRequestError' || err.message === 'Command timed out') {
       req.log.error({ err: err.message }, 'database unavailable');
       return reply.code(503).header('retry-after', '2').send(body('SERVICE_UNAVAILABLE', 'Please try again in a moment'));
     }

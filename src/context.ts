@@ -7,6 +7,8 @@ import { TrackingBus } from './modules/tracking/bus.js';
 
 /** Everything a module needs. Passed explicitly so tests can run several instances side by side. */
 export interface Ctx {
+  /** When the dispatch sweep last finished, for /health. */
+  lastSweepAt: number;
   cfg: Config;
   log: FastifyBaseLogger;
   db: Db;
@@ -25,8 +27,8 @@ export const connectRedis = (url: string, log: FastifyBaseLogger, extra: object 
 export function createContext(cfg: Config, log: FastifyBaseLogger): Ctx {
   const db = createDb(cfg.DATABASE_URL, cfg.DB_POOL_SIZE);
   db.on('error', (err) => log.error({ err: err.message }, 'postgres connection error'));
-  const redis = connectRedis(cfg.REDIS_URL, log, { maxRetriesPerRequest: 2 });
-  return { cfg, log, db, redis, queue: new DispatchQueue(cfg, log), bus: new TrackingBus(cfg, log, redis) };
+  const redis = connectRedis(cfg.REDIS_URL, log, { maxRetriesPerRequest: 2, commandTimeout: 5000 });
+  return { lastSweepAt: Date.now(), cfg, log, db, redis, queue: new DispatchQueue(cfg, log), bus: new TrackingBus(cfg, log, redis) };
 }
 
 export async function closeContext(ctx: Ctx) {

@@ -5,18 +5,19 @@ export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
 
 const RETRY_FOR_MS = 8000;
+const QUERY_LIMIT_MS = 2500; // normal queries take a few milliseconds
 
 /**
  * Nothing was executed: we could not connect, or Postgres cancelled the statement because it is stopping,
- * starting or out of connections. Host lookup and routing errors happen while a hosted database restarts.
+ * starting, out of connections, or over the time limit (57014). Host lookup and routing errors happen while a hosted database restarts.
  */
-const NOT_EXECUTED = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', '57P01', '57P03', '53300'];
+const NOT_EXECUTED = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', '57P01', '57P03', '53300', '57014'];
 const notExecuted = (err: any) => NOT_EXECUTED.includes(err?.code);
 /** The connection broke. Whether the last statement took effect is unknown. (57P02 and 08xxx: server crash, connection failure.) */
 const connectionLost = (err: any) =>
   ['ECONNRESET', 'EPIPE', 'ETIMEDOUT', '57P02'].includes(err?.code) ||
   /^08/.test(err?.code ?? '') ||
-  /^Connection terminated|not queryable/.test(err?.message ?? '');
+  /^Connection terminated|not queryable|^Query read timeout/.test(err?.message ?? '');
 export const isDbUnavailable = (err: any) => notExecuted(err) || connectionLost(err) || /trying to connect/.test(err?.message ?? '');
 
 /** Rides out a short database restart instead of failing the request. */
@@ -31,7 +32,16 @@ async function retrying<T>(attempt: () => Promise<T>, isSafe: (err: unknown) => 
 }
 
 export function createDb(url: string, max: number): Db {
-  const db = new pg.Pool({ connectionString: url, max, connectionTimeoutMillis: 10_000 });
+  const db = new pg.Pool({
+    connectionString: url,
+    max,
+    connectionTimeoutMillis: 10_000,
+    // When a hosted database goes to sleep, a connection can die without being closed. Without a limit, a
+    // query on it would wait forever. Postgres stops slow statements itself; query_timeout covers silence.
+    statement_timeout: QUERY_LIMIT_MS,
+    query_timeout: QUERY_LIMIT_MS + 500,
+    keepAlive: true,
+  });
   // Without a listener, losing a connection that is in use would crash the whole process. The query that
   // was running rejects as well, so the error is still handled there.
   db.on('connect', (client) => client.on('error', () => {}));
@@ -61,10 +71,12 @@ export async function inTx<T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> {
         await tx.query('COMMIT');
         return result;
       } catch (err) {
-        await tx.query('ROLLBACK').catch((e) => (broken = e));
+        // A lost connection is thrown away, not asked to roll back: Postgres does that when it ends.
+        if (connectionLost(err)) broken = err as Error;
+        else await tx.query('ROLLBACK').catch((e) => (broken = e));
         throw err;
       } finally {
-        tx.release(broken); // a connection that could not roll back is thrown away
+        tx.release(broken);
       }
     },
     (err) => !commitSent && (notExecuted(err) || connectionLost(err)),

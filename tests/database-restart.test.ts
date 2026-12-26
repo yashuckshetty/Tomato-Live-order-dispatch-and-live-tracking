@@ -1,5 +1,7 @@
+import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { createDb, inTx } from '../src/db.js';
 import { sleep, startStack, until, type Stack } from './helpers.js';
 
 let s: Stack;
@@ -56,4 +58,33 @@ it('keeps working, without errors or half-done work, while database connections 
   const { rows } = await s.ctx.db.query('SELECT count(*)::int AS n FROM orders');
   expect(rows[0].n).toBe(30); // retries created no duplicates
   await s.checkInvariants();
+});
+
+it('gives up on connections that went silent without closing, and works again on new ones', async () => {
+  // A proxy that can freeze its open connections: nothing passes any more, but nobody is told.
+  const open = new Set<Socket>();
+  const target = new URL(s.ctx.cfg.DATABASE_URL);
+  const proxy = createServer((client) => {
+    const server = connect(Number(target.port), target.hostname);
+    for (const [from, to] of [[client, server], [server, client]]) {
+      open.add(from);
+      from.on('data', (d) => open.has(from) && to.write(d));
+      from.on('error', () => {});
+    }
+  }).listen(0, '127.0.0.1');
+  await until('the proxy', async () => proxy.listening);
+  const url = new URL(target);
+  url.host = `127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  const db = createDb(url.href, 3);
+  const both = () =>
+    Promise.all([db.query('SELECT 1 AS n'), inTx(db, async (tx) => (await tx.query('SELECT 1 AS n')).rows[0].n)]);
+
+  await both();
+  open.clear(); // freeze
+  const started = Date.now();
+  const [read, inTransaction] = await both();
+  expect([read.rows[0].n, inTransaction]).toEqual([1, 1]);
+  expect(Date.now() - started).toBeLessThan(12_000);
+  void db.end();
+  proxy.close();
 });

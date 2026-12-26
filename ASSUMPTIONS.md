@@ -83,3 +83,8 @@ SSE. The token goes in the `Authorization` header or, for a browser's `EventSour
 
 ## Support
 Body: `{"question": "...", "order_id": "optional"}`; `message`, `query`, `text` and `orderId` also work. Without an order id, the latest order is used.
+
+`source` says who wrote the text, `llm` or `template`. `fallback_reason` says why a template was used: `NO_LLM_KEY`, `LLM_RATE_LIMITED`, `LLM_FAILED`, or `REPLY_REJECTED_...` when the reply did not match the order data. The structured fields are the same either way.
+
+## Temporary failures
+If PostgreSQL or Redis stays unreachable for several seconds, the answer is `503 SERVICE_UNAVAILABLE` with a `Retry-After` header.

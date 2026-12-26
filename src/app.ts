@@ -84,6 +84,7 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
       event_loop_p99_ms: Math.round(loopDelay.percentile(99) / 1e6),
       memory_mb: Math.round(process.memoryUsage.rss() / 1e6),
       uptime_s: Math.round(process.uptime()),
+      last_sweep_s: Math.round((Date.now() - ctx.lastSweepAt) / 1000), // normally 0 to 2
     };
     loopDelay.reset();
     const started = performance.now();

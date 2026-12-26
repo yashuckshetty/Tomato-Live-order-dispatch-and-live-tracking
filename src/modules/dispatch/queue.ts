@@ -23,7 +23,7 @@ export class DispatchQueue {
     private log: FastifyBaseLogger,
   ) {
     // Fail fast when Redis is down instead of holding HTTP requests open.
-    this.connection = connectRedis(cfg.REDIS_URL, log, { maxRetriesPerRequest: 2, enableOfflineQueue: true });
+    this.connection = connectRedis(cfg.REDIS_URL, log, { maxRetriesPerRequest: 2, commandTimeout: 5000 });
     this.queue = new Queue(NAME, { connection: this.connection, prefix: `${cfg.REDIS_PREFIX}:bull` });
     this.queue.on('error', (err) => log.error({ err: err.message }, 'queue error'));
   }

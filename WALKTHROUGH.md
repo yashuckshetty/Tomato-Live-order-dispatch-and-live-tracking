@@ -69,9 +69,15 @@ They get `409 OFFER_EXPIRED`, and nothing changes.
 
 **Why a constant-time compare?** A normal compare stops at the first wrong character, and that timing can help an attacker guess the signature.
 
-**Can a customer trick the AI into a false status?** The tools take no arguments and are bound to an order already checked to be the caller's. The reply is then compared with the facts. A contradiction, or a number that did not come from a tool, means the template answer is sent instead. The `status` field never comes from the model.
+**Can a customer trick the AI into a false status?** The tool takes no arguments and is bound to an order already checked to be the caller's. The reply is then compared with the facts. A contradiction, or a number that did not come from the tool, means the template answer is sent instead. The `status` field never comes from the model.
 
 **Weak spot of that check?** It uses word patterns, so an unusual phrasing could get past it. The structured fields next to the text are always correct.
+
+**What happens when the AI provider's free quota runs out?** Free limits are small: about 10 requests a minute and 100 a day for each model. A question costs two requests, one to call the tool and one to answer. A model that replies 429 is skipped until the time it names, and the next model in `LLM_MODEL` is tried. If all are limited, the customer gets the template answer. `source` and `fallback_reason` show which path was taken.
+
+**What if Postgres restarts?** The free host puts the database to sleep every few minutes, so this happens in practice. In `src/db.ts`, a transaction whose connection is lost before COMMIT was sent has been rolled back, so it runs again, for up to 8 seconds. Once COMMIT has been sent, the outcome is unknown, so it is not retried: the client gets 503, and repeating the request is safe for orders, payments and accepts. Every query also has a 2.5 second limit, because a sleeping database can leave a connection dead without closing it, and a query on it would wait forever. `tests/database-restart.test.ts` covers both: it kills every connection repeatedly while orders flow, and it freezes connections through a proxy.
+
+**What did the live tests find that local tests did not?** Four bugs. A 15-minute idle test showed that the sweep could stop for good, waiting on a dead database connection, so expired offers were never sent to another rider; `/health` now shows `last_sweep_s`. A database restart crashed the app, because losing a connection in use emits an error event that nothing listened to. An empty POST sent over HTTP/2 got a 415, because the proxy forwards it as an empty chunked body. And the AI's free quota ran out after three questions, because each question used three requests.
 
 **How is the ETA computed?** Remaining prep, plus rider to restaurant, plus restaurant to drop-off, plus 2 minutes for handover. Travel is straight-line distance x 1.3 at 20 km/h. It is a rough estimate and ignores traffic. A routing service would replace `travelSeconds`.
 

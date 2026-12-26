@@ -2,8 +2,8 @@
 
 Order dispatch and live tracking backend for a food delivery service. When food is ready, the nearest free rider gets an offer within about a second. An order never goes to two riders, a rider never exceeds capacity, and the customer watches the rider move with a live ETA.
 
-- **Live URL:** not deployed yet
-- **API docs:** `/docs` on the running server
+- **Live URL:** https://tomato-live-order-dispatch-and-live-trackin-production-d545d205.up.railway.app
+- **API docs:** [/docs](https://tomato-live-order-dispatch-and-live-trackin-production-d545d205.up.railway.app/docs), and server health with load figures at [/health](https://tomato-live-order-dispatch-and-live-trackin-production-d545d205.up.railway.app/health)
 - [ASSUMPTIONS.md](ASSUMPTIONS.md): how open points in the brief were settled, with accepted request formats
 - [WALKTHROUGH.md](WALKTHROUGH.md): how it works and why, feature by feature
 
@@ -69,6 +69,16 @@ Measured on one developer laptop, with the server, databases and simulator all o
 
 Simulated riders check for offers once a second, so most of that time is waiting for their next check.
 
+Measured on the live URL (Railway's free plan), 300 orders in 120s with 100 riders, on 26 December 2026:
+
+| Measure | Result |
+|---|---|
+| Delivered | 300 of 300, no double assignments, no rider over capacity |
+| READY to first offer, by the server's clock | p50 0.27s, p95 1.0s, max 3.3s |
+| Time inside the server, 14,370 requests | p50 9 ms, p95 56 ms, p99 406 ms |
+
+Every response carries a `Server-Timing` header with the time spent inside the server, which separates a slow server from a slow network. The test client sends all HTTPS requests over one HTTP/2 connection, because opening hundreds of connections at once overloads a home network.
+
 ## API
 
 Send `Authorization: Bearer <token>`. Every error looks like `{"error": {"code", "message", "details?"}}`.
@@ -115,7 +125,7 @@ The stream ends after DELIVERED or CANCELLED.
 | `DISPATCH_RADIUS_M` | `5000` | |
 | `OFFER_TTL_SECONDS` | `30` | |
 | `RIDER_OFFLINE_SECONDS` | `60` | |
-| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | no key, Groq | Without a key, support answers use templates |
+| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | no key, Groq | Without a key, support answers use templates. `LLM_MODEL` is a comma-separated list, tried in order |
 | `PORT`, `LOG_LEVEL`, `DB_POOL_SIZE` | `3000`, `info`, `15` | |
 
 ## Trade-offs and known limits
@@ -126,3 +136,4 @@ The stream ends after DELIVERED or CANCELLED.
 - **A rider who accepts and then disappears** is flagged for ops, but the order is not reassigned.
 - **No location history is kept.** Only the latest position is stored.
 - **Refunds are only marked** as due.
+- **The live demo runs on a free plan.** The host puts PostgreSQL to sleep every few minutes; requests wait while it wakes, usually a second or two. Redis has no disk there, so a Redis restart forgets rider positions until the next ping. Orders are safe in PostgreSQL.

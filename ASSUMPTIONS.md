@@ -86,5 +86,8 @@ Body: `{"question": "...", "order_id": "optional"}`; `message`, `query`, `text` 
 
 `source` says who wrote the text, `llm` or `template`. `fallback_reason` says why a template was used: `NO_LLM_KEY`, `LLM_RATE_LIMITED`, `LLM_FAILED`, or `REPLY_REJECTED_...` when the reply did not match the order data. The structured fields are the same either way.
 
+## Rate limits
+Limits are per user, so any number of riders and customers can share one IP. They are set well above the evaluation load: a rider may send 100 pings at once (normal is one every 5 seconds), and one customer may create 600 orders at once. The payment webhook is never limited. If Redis does not answer within 0.3 seconds, the request is allowed.
+
 ## Temporary failures
 If PostgreSQL or Redis stays unreachable for several seconds, the answer is `503 SERVICE_UNAVAILABLE` with a `Retry-After` header.

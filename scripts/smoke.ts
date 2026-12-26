@@ -138,9 +138,27 @@ async function capacity() {
   check('5 orders, 1 rider of capacity 2: exactly 2 offers', offers.length === 2, offers.length);
 }
 
+async function rateLimits() {
+  if (!(await call('GET', '/health')).body.features?.rate_limit) return console.log('SKIP  rate limiting is switched off');
+  const here = randomPlace();
+  const { riders: [noisy, quiet] } = await actors(here, 2, 0, 0);
+  const flood = await Promise.all(Array.from({ length: 300 }, () => ping(noisy, here)));
+  const blocked = flood.filter((r) => r.status === 429);
+  check('a flood of 300 pings from one rider is limited: 429', blocked.length > 0 && blocked[0].body.error.code === 'RATE_LIMITED', flood.length - blocked.length);
+  check('at least 100 of them were accepted first', flood.filter((r) => r.status === 200).length >= 100);
+  check('another rider on the same IP is not affected', (await ping(quiet, here)).status === 200);
+  const email = `nobody-${Date.now()}@example.com`;
+  const guesses = await Promise.all(
+    Array.from({ length: 30 }, (_, i) =>
+      call('POST', '/api/auth/login', { body: { email, password: 'wrong-password' }, headers: { 'X-Forwarded-For': `10.0.0.${i}` } }),
+    ),
+  );
+  check('password guessing is limited, even with a forged IP header', guesses.some((r) => r.status === 429), guesses.map((r) => r.status));
+}
+
 console.log(`Smoke test against ${BASE}`);
 // Each scenario uses its own random place on the map, so they cannot disturb each other.
-for (const [i, r] of (await Promise.allSettled([basics(), trackingAndEta(), offerTimeout(), silentRider(), capacity()])).entries()) {
+for (const [i, r] of (await Promise.allSettled([basics(), trackingAndEta(), offerTimeout(), silentRider(), capacity(), rateLimits()])).entries()) {
   if (r.status === 'rejected') check(`scenario ${i + 1} finished`, false, String(r.reason));
 }
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed');

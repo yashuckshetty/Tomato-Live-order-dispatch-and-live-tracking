@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
-const flag = z.string().default('false').transform((v) => ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase()));
+const isOn = (v: string) => ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase());
+const flag = z.string().default('false').transform(isOn);
+const flagOnByDefault = z.string().default('true').transform((v) => v.trim() === '' || isOn(v));
 /** Dashboards often save an empty string for an unset variable, so treat '' as missing. */
 const optional = z.string().optional().transform((v) => v?.trim() || undefined);
 
@@ -14,6 +16,7 @@ const Env = z.object({
   JWT_SECRET: z.string().min(32),
   PAYMENT_WEBHOOK_SECRET: z.string().min(8),
   EVAL_HOOKS_ENABLED: flag,
+  RATE_LIMIT_ENABLED: flagOnByDefault,
   ADMIN_EMAIL: optional,
   ADMIN_PASSWORD: optional,
   DISPATCH_RADIUS_M: z.coerce.number().positive().default(5000),

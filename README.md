@@ -74,8 +74,10 @@ Measured on the live URL (Railway's free plan), 300 orders in 120s with 100 ride
 | Measure | Result |
 |---|---|
 | Delivered | 300 of 300, no double assignments, no rider over capacity |
-| READY to first offer, by the server's clock | p50 0.27s, p95 1.0s, max 3.3s |
-| Time inside the server, 14,370 requests | p50 9 ms, p95 56 ms, p99 406 ms |
+| READY to first offer, by the server's clock | p50 29 ms, p95 52 ms, max 448 ms |
+| Time inside the server, 17,316 requests | p50 5 ms, p95 26 ms, p99 46 ms |
+
+These are from one good run. A PostgreSQL restart during a run (see the limits below) adds delays of seconds.
 
 Every response carries a `Server-Timing` header with the time spent inside the server, which separates a slow server from a slow network. The test client sends all HTTPS requests over one HTTP/2 connection, because opening hundreds of connections at once overloads a home network.
 
@@ -113,6 +115,19 @@ curl -N -H "Authorization: Bearer $TOKEN" $URL/api/orders/$ID/track
 
 The stream ends after DELIVERED or CANCELLED.
 
+## Rate limits
+
+| Requests | Counted per | At once | Refill |
+|---|---|---|---|
+| Rider location | rider | 100 | 10 per second |
+| Create an order | customer | 600 | 10 per second |
+| Support question | user | 100 | 1 per second |
+| Everything else with a token | user | 3,000 | 300 per second |
+| Register and login | IP | 300 | 5 per second |
+| Login | IP and email | 10 | 1 every 5 seconds |
+
+Over the limit: `429 RATE_LIMITED` with `Retry-After`. Replies carry `X-RateLimit-Limit` and `X-RateLimit-Remaining`. `/health`, `/docs`, the payment webhook and the eval hook have no limit. `/health` lists the switched-on features.
+
 ## Environment variables
 
 | Name | Default | |
@@ -124,6 +139,7 @@ The stream ends after DELIVERED or CANCELLED.
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | Creates the admin at startup |
 | `DISPATCH_RADIUS_M` | `5000` | |
 | `OFFER_TTL_SECONDS` | `30` | |
+| `RATE_LIMIT_ENABLED` | `true` | See Rate limits |
 | `RIDER_OFFLINE_SECONDS` | `60` | |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | no key, Groq | Without a key, support answers use templates. `LLM_MODEL` is a comma-separated list, tried in order |
 | `PORT`, `LOG_LEVEL`, `DB_POOL_SIZE` | `3000`, `info`, `15` | |

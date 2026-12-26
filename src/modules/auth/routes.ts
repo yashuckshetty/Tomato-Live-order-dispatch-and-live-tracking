@@ -6,6 +6,7 @@ import type { Ctx } from '../../context.js';
 import { inTx } from '../../db.js';
 import { badRequest, conflict, unauthorized } from '../../errors.js';
 import { LatLng } from '../../geo.js';
+import { clientIp, limit } from '../../rateLimit.js';
 import { checkPassword, hashPassword, signToken, type Role } from './tokens.js';
 
 const Email = z.string().trim().toLowerCase().pipe(z.email());
@@ -56,7 +57,8 @@ export function authRoutes(app: App, ctx: Ctx) {
   r.post(
     '/api/auth/login',
     { schema: { tags: ['auth'], security: [], body: z.object({ email: Email, password: z.string().max(200) }) } },
-    async (req) => {
+    async (req, reply) => {
+      await limit(ctx, reply, 'login', `${clientIp(req)}:${req.body.email}`); // before the costly password check
       const { rows } = await ctx.db.query('SELECT id, role, password_hash FROM users WHERE email = $1', [req.body.email]);
       const user = rows[0] as { id: string; role: Role; password_hash: string | null } | undefined;
       if (!user?.password_hash || !(await checkPassword(req.body.password, user.password_hash))) {

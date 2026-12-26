@@ -14,6 +14,7 @@ import { paymentRoutes } from './modules/payments/routes.js';
 import { riderRoutes } from './modules/riders/routes.js';
 import { supportRoutes } from './modules/support/routes.js';
 import { trackingRoutes } from './modules/tracking/routes.js';
+import { registerRateLimits } from './rateLimit.js';
 
 export type App = FastifyInstance;
 
@@ -107,9 +108,10 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
       check('redis', async () => Number(/uptime_in_seconds:(\d+)/.exec(await ctx.redis.info('server'))?.[1])),
     ]);
     const ok = postgres === 'up' && redis === 'up';
-    return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis, load, faults });
+    return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis, features: { rate_limit: cfg.RATE_LIMIT_ENABLED }, load, faults });
   });
 
+  registerRateLimits(app, ctx);
   authRoutes(app, ctx);
   orderRoutes(app, ctx);
   paymentRoutes(app, ctx);

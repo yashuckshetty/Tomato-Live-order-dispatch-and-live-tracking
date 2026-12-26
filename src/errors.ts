@@ -38,6 +38,10 @@ export function registerErrorHandling(app: FastifyInstance) {
     if (err.statusCode >= 400 && err.statusCode < 500) {
       return reply.code(err.statusCode).send(body('BAD_REQUEST', err.message));
     }
+    // Postgres cannot store the NUL character in text or JSON. That is bad input, not a server fault.
+    if (err.code === '22P05' || err.code === '22021') {
+      return reply.code(400).send(body('VALIDATION_ERROR', 'Text contains characters that cannot be stored'));
+    }
     req.log.error({ err }, 'unhandled error');
     return reply.code(500).send(body('INTERNAL_ERROR', 'Something went wrong'));
   });

@@ -84,6 +84,8 @@ describe('creating orders', () => {
       { ...r, total: 10, dropoff: { lat: 999, lng: 1 } },
       { ...r, total: 10, dropoff: { lat: 12 } },
       { ...r, total: 10, dropoff: {} },
+      { ...r, items: [{ name: 'A\u0000', quantity: 1, price: 10 }] },
+      { ...r, total: 10, address: 'B\u0000' },
     ];
     for (const body of bad) expect((await post(body)).status, JSON.stringify(body)).toBe(400);
     expect((await post({ restaurant_id: randomUUID(), total: 10 })).status).toBe(404);

@@ -1,0 +1,128 @@
+# Tomato Live
+
+Order dispatch and live tracking backend for a food delivery service. When food is ready, the nearest free rider gets an offer within about a second. An order never goes to two riders, a rider never exceeds capacity, and the customer watches the rider move with a live ETA.
+
+- **Live URL:** not deployed yet
+- **API docs:** `/docs` on the running server
+- [ASSUMPTIONS.md](ASSUMPTIONS.md): how open points in the brief were settled, with accepted request formats
+- [WALKTHROUGH.md](WALKTHROUGH.md): how it works and why, feature by feature
+
+**Stack:** Node.js 22, TypeScript, Fastify, PostgreSQL, Redis, BullMQ, Zod, Vitest.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  C[Customer] -->|orders, support| API
+  R[Restaurant] -->|status| API
+  P[Payment provider] -->|signed webhook| API
+  D[Rider] -->|pings, accept| API
+  subgraph App[One deployable]
+    API[HTTP API]
+    W[Dispatch worker and 1s sweep]
+    T[Tracking gateway, SSE]
+  end
+  API -->|orders, offers| PG[(PostgreSQL)]
+  API -->|wake job| Q[(Redis: BullMQ)]
+  Q --> W
+  W -->|locks, slots, offers| PG
+  API -->|pings| G[(Redis: GEO)]
+  W -->|nearest online riders| G
+  API -->|events| PS[(Redis: pub/sub)]
+  PS --> T
+  T -->|status, location, ETA| C
+```
+
+PostgreSQL holds the truth. Queue jobs are only signals: if one is lost, the sweep finds the work in PostgreSQL within about a second.
+
+## Run it locally
+
+You need Node 22 and Docker.
+
+```bash
+docker compose up -d --wait     # PostgreSQL and Redis
+npm install
+cp .env.example .env            # then fill in JWT_SECRET and PAYMENT_WEBHOOK_SECRET
+npm run build
+node --env-file=.env dist/main.js
+```
+
+Open http://localhost:3000/docs. The tables are created on startup.
+
+## Test it
+
+```bash
+npm test                                                    # integration tests on real PostgreSQL and Redis
+node --env-file=.env --import tsx scripts/smoke.ts          # the public contract, with the real 30s and 60s timeouts
+node --env-file=.env --import tsx scripts/simulate.ts --db  # 200 orders, 100 moving riders, then a database audit
+node --env-file=.env --import tsx scripts/simulate.ts --db --orders 300 --seconds 120
+```
+
+The smoke test and simulator need `EVAL_HOOKS_ENABLED=true` on the server. Set `BASE_URL` to run them against a deployment, and leave out `--db` there. The simulated riders ignore and decline some offers, tap accept twice, accept late, and try to take each other's offers.
+
+Measured on one developer laptop, with the server, databases and simulator all on it:
+
+| Run | Delivered | Double assignments | Riders over capacity | READY to first offer seen |
+|---|---|---|---|---|
+| 200 orders in 45s, 100 riders | 200 | 0 | 0 | p50 0.5s, p95 1.0s |
+| 300 orders in 120s, 100 riders | 300 | 0 | 0 | p50 0.5s, p95 1.0s |
+
+Simulated riders check for offers once a second, so most of that time is waiting for their next check.
+
+## API
+
+Send `Authorization: Bearer <token>`. Every error looks like `{"error": {"code", "message", "details?"}}`.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `POST /api/auth/register`, `/login` | anyone | Get a token (never for the admin role) |
+| `POST /api/orders` | customer | Place an order; needs an `Idempotency-Key` header |
+| `GET /api/orders/:id` | the order's people | Order with ETA |
+| `POST /api/orders/:id/status` | depends on the move | `{"status": "READY"}` |
+| `GET /api/orders/:id/track` | its customer, admin | Live stream (SSE) |
+| `POST /api/payments/webhook` | payment provider | Signed with `X-Signature` |
+| `POST /api/riders/:id/location` | that rider | `{"lat", "lng"}` |
+| `GET /api/riders/:id/offers` | that rider | Open offers |
+| `POST /api/riders/:id/offers/:offerId/accept`, `/decline` | that rider | Answer an offer |
+| `POST /api/support/ask` | customer, admin | `{"question", "order_id?"}` |
+| `GET /api/admin/delays` | admin | Delay reasons across active orders |
+| `POST /api/eval/actors` | anyone, if enabled | Test hook |
+
+### Tracking events
+
+```bash
+curl -N -H "Authorization: Bearer $TOKEN" $URL/api/orders/$ID/track
+```
+
+| Event | When | Data |
+|---|---|---|
+| `snapshot` | Once, on connect | The order, `rider_location`, `eta` |
+| `status` | The status changes or a rider is assigned | `order_id`, `status`, `rider_id`, `at` |
+| `location` | Every ping of the assigned rider | `order_id`, `rider_id`, `lat`, `lng`, `at` |
+| `eta` | After each of the above, and every 15 seconds | `eta_minutes`, `eta_at`, the parts, `notes` |
+
+The stream ends after DELIVERED or CANCELLED.
+
+## Environment variables
+
+| Name | Default | |
+|---|---|---|
+| `DATABASE_URL`, `REDIS_URL` | required | |
+| `JWT_SECRET` | required | At least 32 characters |
+| `PAYMENT_WEBHOOK_SECRET` | required | Shared with the payment provider |
+| `EVAL_HOOKS_ENABLED` | `false` | Turns on `/api/eval/actors`, which gives tokens to anyone |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | Creates the admin at startup |
+| `DISPATCH_RADIUS_M` | `5000` | |
+| `OFFER_TTL_SECONDS` | `30` | |
+| `RIDER_OFFLINE_SECONDS` | `60` | |
+| `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | no key, Groq | Without a key, support answers use templates |
+| `PORT`, `LOG_LEVEL`, `DB_POOL_SIZE` | `3000`, `info`, `15` | |
+
+## Trade-offs and known limits
+
+- **Offers go to one rider at a time.** This is fair and simple, but an ignored offer costs 30 seconds.
+- **"Nearest" is straight-line distance**, not road distance. The ETA assumes 20 km/h and ignores traffic.
+- **Item prices come from the client**, because the brief has no menu endpoint.
+- **A rider who accepts and then disappears** is flagged for ops, but the order is not reassigned.
+- **No location history is kept.** Only the latest position is stored.
+- **Refunds are only marked** as due.

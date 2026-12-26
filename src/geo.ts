@@ -15,6 +15,13 @@ export function distanceM(a: LatLng, b: LatLng): number {
   return 2 * 6_371_000 * Math.asin(Math.sqrt(h));
 }
 
+/** [south, north, west, east] of a box around a point. Rough but quick; used to narrow down a search. */
+export function boundingBox(at: LatLng, metres: number): [number, number, number, number] {
+  const lat = metres / 111_195;
+  const lng = lat / Math.max(0.01, Math.cos((at.lat * Math.PI) / 180));
+  return [at.lat - lat, at.lat + lat, at.lng - lng, at.lng + lng];
+}
+
 /** Accepts lat/latitude and lng/lon/long/longitude. Returns the input unchanged if it is not an object. */
 export function normalizeLatLng(v: any): any {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return v;

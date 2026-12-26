@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { Ctx } from '../../context.js';
 import { inTx, type Tx } from '../../db.js';
 import { conflict, notFound } from '../../errors.js';
+import { boundingBox } from '../../geo.js';
 import { addEvent, announce, loadOrder, type Order } from '../orders/service.js';
 import { getPosition, nearbyRiders, type NearbyRider } from '../riders/locations.js';
 import { joinBatch, preferSharedRoute, type Trip } from './batching.js';
 import { releaseSlot, reserveSlot } from './slots.js';
+import { isSurge } from './surge.js';
 
 const RETRY_ALL_TRIED_SECONDS = 5;
 const SYSTEM = { role: 'system' };
@@ -32,15 +34,13 @@ export async function retryOrdersNear(ctx: Ctx, riderId: string) {
   const at = await getPosition(ctx, riderId);
   if (!at?.online) return;
   // A box is enough here: dispatch itself measures the exact distance.
-  const lat = ctx.cfg.DISPATCH_RADIUS_M / 111_195;
-  const lng = lat / Math.max(0.01, Math.cos((at.lat * Math.PI) / 180));
   await ctx.db.query(
     `UPDATE orders SET next_dispatch_at = clock_timestamp(), dispatch_note = NULL WHERE id IN (
        SELECT o.id FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
        WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.dispatch_note = 'NO_RIDER'
          AND r.lat BETWEEN $1 AND $2 AND r.lng BETWEEN $3 AND $4
        ORDER BY o.ready_at, o.id LIMIT 20 FOR UPDATE OF o SKIP LOCKED)`,
-    [at.lat - lat, at.lat + lat, at.lng - lng, at.lng + lng],
+    boundingBox(at, ctx.cfg.DISPATCH_RADIUS_M),
   );
 }
 
@@ -59,10 +59,14 @@ async function dispatchNext(ctx: Ctx, passStart: string): Promise<boolean> {
     const order = rows[0];
     if (!order) return null;
 
-    const pick = await reserveNearest(ctx, tx, order.id, order.dispatch_round, {
+    const trip: Trip = {
       pickup: { lat: order.lat, lng: order.lng },
       dropoff: order.dropoff_lat === null ? null : { lat: order.dropoff_lat, lng: order.dropoff_lng },
-    });
+    };
+    let pick = await reserveNearest(ctx, tx, order.id, order.dispatch_round, trip, ctx.cfg.DISPATCH_RADIUS_M);
+    if (!pick.rider && !pick.allTried && (await isSurge(ctx, tx, trip.pickup))) {
+      pick = await reserveNearest(ctx, tx, order.id, order.dispatch_round, trip, ctx.cfg.SURGE_RADIUS_M);
+    }
     if (!pick.rider) {
       // Nobody can take it now. retryOrdersNear brings it back when a rider becomes available; this timer only
       // covers riders who drive into range, so it can slow down from 2s to 30s as the order gets older.
@@ -102,7 +106,7 @@ async function dispatchNext(ctx: Ctx, passStart: string): Promise<boolean> {
  * slot. A rider who can add the order to their route goes first, if almost as near.
  */
 async function reserveNearest(
-  ctx: Ctx, tx: Tx, orderId: string, round: number, trip: Trip,
+  ctx: Ctx, tx: Tx, orderId: string, round: number, trip: Trip, radius: number,
 ): Promise<{ rider: NearbyRider | null; allTried: boolean }> {
   const { rows } = await tx.query('SELECT rider_id FROM offers WHERE order_id = $1 AND round = $2', [orderId, round]);
   const tried = new Set(rows.map((r) => r.rider_id));
@@ -110,7 +114,7 @@ async function reserveNearest(
   let skippedTried = false;
   // Look at the nearest 100 first; widen only if they are all busy.
   for (const limit of [100, 1000, 10_000]) {
-    const { riders, more } = await nearbyRiders(ctx, trip.pickup, limit);
+    const { riders, more } = await nearbyRiders(ctx, trip.pickup, limit, radius);
     const free = await tx.query('SELECT id FROM riders WHERE id = ANY($1) AND load < capacity', [riders.map((r) => r.id)]);
     const isFree = new Set(free.rows.map((r) => r.id));
     const available = riders.filter((r) => isFree.has(r.id));
@@ -132,7 +136,7 @@ export async function pendingOffers(ctx: Ctx, riderId: string) {
      WHERE f.rider_id = $1 AND f.status = 'pending' AND f.expires_at > clock_timestamp() ORDER BY f.created_at`,
     [riderId],
   );
-  return rows.map(({ lat, lng, ...offer }) => ({ ...offer, pickup: { lat, lng } }));
+  return rows.map(({ lat, lng, ...offer }) => ({ ...offer, surge: offer.distance_m > ctx.cfg.DISPATCH_RADIUS_M, pickup: { lat, lng } }));
 }
 
 const OFFER_CLOSED: Record<string, [string, string]> = {

@@ -13,9 +13,9 @@ function check(name: string, ok: unknown, seen?: unknown) {
   if (!ok) failed++;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `   got: ${JSON.stringify(seen)}`}`);
 }
-async function waitOffer(rider: Person, orderId: string, ms: number) {
+async function waitOffer(rider: Person, orderId: string | undefined, ms: number) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(250)) {
-    const offer = (await offersOf(rider)).find((o) => o.order_id === orderId);
+    const offer = (await offersOf(rider)).find((o) => o.order_id === (orderId ?? o.order_id));
     if (offer) return offer;
   }
 }
@@ -176,9 +176,25 @@ async function batching() {
   check('the rider gets one route: 2 pickups, then 2 drop-offs', stops.map((x: any) => x.type).join() === 'pickup,pickup,dropoff,dropoff', stops);
 }
 
+async function surge() {
+  if (!(await call('GET', '/health')).body.features?.surge) return console.log('SKIP  surge is switched off');
+  const here = randomPlace();
+  const { riders: [distant], restaurants: [restaurant], customers: [customer] } = await actors(here, 1);
+  await ping(distant, north(here, 6500)); // outside the normal 5 km radius
+  await readyOrder(customer, restaurant, north(here, 1000));
+  check('one waiting order is not offered outside the radius', !(await waitOffer(distant, undefined, 5000)));
+  await Promise.all(Array.from({ length: 5 }, () => readyOrder(customer, restaurant, north(here, 1000))));
+  await ping(distant, north(here, 6500));
+  const offer: any = await waitOffer(distant, undefined, 15_000);
+  check('when orders pile up, a rider further away is offered one', offer?.surge === true, offer);
+  await sleep(4000);
+  const n = (await offersOf(distant)).length;
+  check('and still never more than their capacity', n === 2, n);
+}
+
 console.log(`Smoke test against ${BASE}`);
 // Each scenario uses its own random place on the map, so they cannot disturb each other.
-for (const [i, r] of (await Promise.allSettled([basics(), trackingAndEta(), offerTimeout(), silentRider(), capacity(), rateLimits(), batching()])).entries()) {
+for (const [i, r] of (await Promise.allSettled([basics(), trackingAndEta(), offerTimeout(), silentRider(), capacity(), rateLimits(), batching(), surge()])).entries()) {
   if (r.status === 'rejected') check(`scenario ${i + 1} finished`, false, String(r.reason));
 }
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed');

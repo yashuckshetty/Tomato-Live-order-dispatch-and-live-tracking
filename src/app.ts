@@ -108,7 +108,7 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
       check('redis', async () => Number(/uptime_in_seconds:(\d+)/.exec(await ctx.redis.info('server'))?.[1])),
     ]);
     const ok = postgres === 'up' && redis === 'up';
-    return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis, features: { rate_limit: cfg.RATE_LIMIT_ENABLED, batching: cfg.BATCHING_ENABLED }, load, faults });
+    return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis, features: { rate_limit: cfg.RATE_LIMIT_ENABLED, batching: cfg.BATCHING_ENABLED, surge: cfg.SURGE_ENABLED }, load, faults });
   });
 
   registerRateLimits(app, ctx);

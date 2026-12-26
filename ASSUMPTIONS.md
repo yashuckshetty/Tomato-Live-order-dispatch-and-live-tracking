@@ -92,5 +92,8 @@ Limits are per user, so any number of riders and customers can share one IP. The
 ## Batching
 The brief says the nearest rider gets the offer. Batching may pick a rider up to 300 m further away, and only when that rider can add the order to their route. `BATCHING_ENABLED=false` turns this off. Orders without a known drop-off are never batched.
 
+## Surge
+"Surge" is not defined in the brief. Here it means: nobody free within the radius, and at least 5 orders waiting there for less than 30 minutes. Only then may an offer go outside the 5 km radius, up to 8 km. `SURGE_ENABLED=false` turns this off.
+
 ## Temporary failures
 If PostgreSQL or Redis stays unreachable for several seconds, the answer is `503 SERVICE_UNAVAILABLE` with a `Retry-After` header.

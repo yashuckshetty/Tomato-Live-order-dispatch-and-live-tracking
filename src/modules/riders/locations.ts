@@ -49,10 +49,12 @@ export interface NearbyRider {
 }
 
 /** Online riders within the radius, nearest first. `more` says the limit cut the list short. */
-export async function nearbyRiders(ctx: Ctx, from: LatLng, limit: number): Promise<{ riders: NearbyRider[]; more: boolean }> {
+export async function nearbyRiders(
+  ctx: Ctx, from: LatLng, limit: number, radius = ctx.cfg.DISPATCH_RADIUS_M,
+): Promise<{ riders: NearbyRider[]; more: boolean }> {
   const k = keys(ctx);
   const found = (await ctx.redis.call(
-    'GEOSEARCH', k.geo, 'FROMLONLAT', from.lng, from.lat, 'BYRADIUS', ctx.cfg.DISPATCH_RADIUS_M, 'm', 'ASC', 'COUNT', limit, 'WITHDIST',
+    'GEOSEARCH', k.geo, 'FROMLONLAT', from.lng, from.lat, 'BYRADIUS', radius, 'm', 'ASC', 'COUNT', limit, 'WITHDIST',
   )) as [string, string][];
   if (!found.length) return { riders: [], more: false };
   // Checked on every query, so a silent rider is excluded at once, even before the cleanup sweep runs.

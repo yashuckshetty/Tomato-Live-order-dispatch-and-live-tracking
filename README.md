@@ -135,6 +135,10 @@ Two orders go to one rider on one route when the pickups are within 300 m of eac
 
 Both orders then carry the same `batch_id`. `GET /api/riders/:id/route` lists the stops, and each customer's ETA includes the stops that come before theirs. A batch never has more than two orders.
 
+## Surge
+
+If no rider within 5 km has a free slot and at least 5 orders are waiting in that area, the search widens to 8 km. The nearest rider there gets the offer, marked `surge: true`. The surge ends when fewer than 5 are left waiting. Riders inside the normal radius always come first, and capacity rules do not change.
+
 ## Environment variables
 
 | Name | Default | |
@@ -148,6 +152,7 @@ Both orders then carry the same `batch_id`. `GET /api/riders/:id/route` lists th
 | `OFFER_TTL_SECONDS` | `30` | |
 | `RATE_LIMIT_ENABLED` | `true` | See Rate limits |
 | `BATCHING_ENABLED` | `true` | See Batching |
+| `SURGE_ENABLED`, `SURGE_RADIUS_M` | `true`, `8000` | See Surge |
 | `RIDER_OFFLINE_SECONDS` | `60` | |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | no key, Groq | Without a key, support answers use templates. `LLM_MODEL` is a comma-separated list, tried in order |
 | `PORT`, `LOG_LEVEL`, `DB_POOL_SIZE` | `3000`, `info`, `15` | |

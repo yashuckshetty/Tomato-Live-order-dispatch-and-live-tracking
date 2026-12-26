@@ -169,9 +169,10 @@ async function batching() {
   const offer = await waitOffer(carrier, second.id, 8000);
   check('a second order on the same route goes to the rider who has the first', offer && !(await offersOf(idle)).length);
   if (!offer) return;
-  await accept(carrier, offer.offer_id);
-  const [a, b] = await Promise.all([first, second].map(async (o) => (await call('GET', `/api/orders/${o.id}`, { token: customer.token })).body));
-  check('both orders have the same batch_id', a.batch_id && a.batch_id === b.batch_id, [a.batch_id, b.batch_id]);
+  const accepted = await accept(carrier, offer.offer_id);
+  const seen = await Promise.all([first, second].map((o) => call('GET', `/api/orders/${o.id}`, { token: customer.token })));
+  const [a, b] = seen.map((r) => r.body.batch_id);
+  check('both orders have the same batch_id', a && a === b, { accepted: accepted.status, seen });
   const { stops } = (await call('GET', `/api/riders/${carrier.id}/route`, { token: carrier.token })).body;
   check('the rider gets one route: 2 pickups, then 2 drop-offs', stops.map((x: any) => x.type).join() === 'pickup,pickup,dropoff,dropoff', stops);
 }

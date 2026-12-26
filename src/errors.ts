@@ -27,7 +27,7 @@ const body = (code: string, message: string, details?: unknown) => ({
 /** How often each kind of server fault happened since boot. Shown in /health; holds codes only, never messages. */
 export const faults: Record<string, number> = {};
 const countFault = (err: any) => {
-  const kind = String(err.code ?? err.name ?? 'unknown').slice(0, 40);
+  const kind = String(err.code ?? (isDbUnavailable(err) ? 'db_connection_lost' : err.name) ?? 'unknown').slice(0, 40);
   faults[kind] = (faults[kind] ?? 0) + 1;
 };
 

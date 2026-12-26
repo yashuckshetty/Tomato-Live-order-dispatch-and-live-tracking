@@ -88,3 +88,67 @@ it('gives up on connections that went silent without closing, and works again on
   void db.end();
   proxy.close();
 });
+
+/** A database connection that breaks once, exactly at a COMMIT: before Postgres receives it, or before its answer comes back. */
+async function breakAtCommit(where: 'before' | 'after') {
+  let broken = 0;
+  const target = new URL(s.ctx.cfg.DATABASE_URL);
+  const proxy = createServer((client) => {
+    const server = connect(Number(target.port), target.hostname);
+    let dropReply = false;
+    const cut = () => (client.destroy(), server.destroy());
+    client.on('data', (d) => {
+      if (!broken && d.includes('COMMIT')) {
+        broken++;
+        if (where === 'before') return cut();
+        dropReply = true;
+      }
+      server.write(d);
+    });
+    server.on('data', (d) => (dropReply ? cut() : client.write(d)));
+    for (const x of [client, server]) x.on('error', () => {}).on('close', cut);
+  }).listen(0, '127.0.0.1');
+  await until('the proxy', async () => proxy.listening);
+  const url = new URL(target);
+  url.host = `127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  const db = createDb(url.href, 3);
+  return { db, broken: () => broken, close: () => (void db.end(), proxy.close()) };
+}
+
+it.each(['before', 'after'] as const)('saves a change exactly once when the connection breaks just %s COMMIT', async (where) => {
+  await s.ctx.db.query('CREATE TABLE IF NOT EXISTS commit_test (place text)');
+  const p = await breakAtCommit(where);
+  let runs = 0;
+  const result = await inTx(p.db, async (tx) => {
+    runs++;
+    await tx.query('INSERT INTO commit_test VALUES ($1)', [where]);
+    return 'done';
+  });
+  expect(result).toBe('done');
+  expect(p.broken()).toBe(1);
+  expect(runs).toBe(where === 'before' ? 2 : 1); // run again only if Postgres did not save it
+  const { rows } = await s.ctx.db.query('SELECT count(*)::int AS n FROM commit_test WHERE place = $1', [where]);
+  expect(rows[0].n).toBe(1);
+  p.close();
+});
+
+it('waits for a database that accepts connections but does not answer yet', async () => {
+  const target = new URL(s.ctx.cfg.DATABASE_URL);
+  let awake = false;
+  const proxy = createServer((client) => {
+    client.on('error', () => {});
+    if (!awake) return; // connected, then silence
+    const server = connect(Number(target.port), target.hostname);
+    client.pipe(server).pipe(client);
+    server.on('error', () => {});
+  }).listen(0, '127.0.0.1');
+  await until('the proxy', async () => proxy.listening);
+  const url = new URL(target);
+  url.host = `127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  const db = createDb(url.href, 2);
+  setTimeout(() => (awake = true), 6000);
+  const res = await Promise.all([db.query('SELECT 1 AS n'), inTx(db, async (tx) => (await tx.query('SELECT 1 AS n')).rows[0].n), db.query('SELECT 1 AS n')]);
+  expect(res.length).toBe(3);
+  void db.end();
+  proxy.close();
+}, 30_000);

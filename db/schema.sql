@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS orders (
   dispatch_note    text CHECK (dispatch_note IN ('NO_RIDER','ALL_TRIED')),
   CONSTRAINT moving_needs_rider CHECK (status NOT IN ('PICKED_UP','DELIVERED') OR rider_id IS NOT NULL)
 );
+-- Added later, so it also reaches databases that already exist. Two orders on one route share it.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS batch_id uuid;
 CREATE INDEX IF NOT EXISTS orders_waiting ON orders (ready_at, id) WHERE status = 'READY' AND rider_id IS NULL;
 CREATE INDEX IF NOT EXISTS orders_by_customer ON orders (customer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS orders_by_rider ON orders (rider_id) WHERE status IN ('READY','PICKED_UP');

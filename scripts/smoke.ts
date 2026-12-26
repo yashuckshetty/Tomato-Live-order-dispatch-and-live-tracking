@@ -156,9 +156,29 @@ async function rateLimits() {
   check('password guessing is limited, even with a forged IP header', guesses.some((r) => r.status === 429), guesses.map((r) => r.status));
 }
 
+async function batching() {
+  if (!(await call('GET', '/health')).body.features?.batching) return console.log('SKIP  batching is switched off');
+  const here = randomPlace();
+  const { riders: [carrier, idle], restaurants: [restaurant], customers: [customer] } = await actors(here, 2);
+  await ping(carrier, here);
+  const first = await readyOrder(customer, restaurant, north(here, 2000));
+  await accept(carrier, (await waitOffer(carrier, first.id, 5000))!.offer_id);
+  await ping(carrier, north(here, 400));
+  await ping(idle, north(here, 200)); // nearer, but only by 200 m
+  const second = await readyOrder(customer, restaurant, north(here, 2300));
+  const offer = await waitOffer(carrier, second.id, 8000);
+  check('a second order on the same route goes to the rider who has the first', offer && !(await offersOf(idle)).length);
+  if (!offer) return;
+  await accept(carrier, offer.offer_id);
+  const [a, b] = await Promise.all([first, second].map(async (o) => (await call('GET', `/api/orders/${o.id}`, { token: customer.token })).body));
+  check('both orders have the same batch_id', a.batch_id && a.batch_id === b.batch_id, [a.batch_id, b.batch_id]);
+  const { stops } = (await call('GET', `/api/riders/${carrier.id}/route`, { token: carrier.token })).body;
+  check('the rider gets one route: 2 pickups, then 2 drop-offs', stops.map((x: any) => x.type).join() === 'pickup,pickup,dropoff,dropoff', stops);
+}
+
 console.log(`Smoke test against ${BASE}`);
 // Each scenario uses its own random place on the map, so they cannot disturb each other.
-for (const [i, r] of (await Promise.allSettled([basics(), trackingAndEta(), offerTimeout(), silentRider(), capacity(), rateLimits()])).entries()) {
+for (const [i, r] of (await Promise.allSettled([basics(), trackingAndEta(), offerTimeout(), silentRider(), capacity(), rateLimits(), batching()])).entries()) {
   if (r.status === 'rejected') check(`scenario ${i + 1} finished`, false, String(r.reason));
 }
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed');

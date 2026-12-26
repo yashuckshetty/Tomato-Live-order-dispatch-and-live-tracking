@@ -95,6 +95,7 @@ Send `Authorization: Bearer <token>`. Every error looks like `{"error": {"code",
 | `POST /api/payments/webhook` | payment provider | Signed with `X-Signature` |
 | `POST /api/riders/:id/location` | that rider | `{"lat", "lng"}` |
 | `GET /api/riders/:id/offers` | that rider | Open offers |
+| `GET /api/riders/:id/route` | that rider | Next stops in order, with arrival estimates |
 | `POST /api/riders/:id/offers/:offerId/accept`, `/decline` | that rider | Answer an offer |
 | `POST /api/support/ask` | customer, admin | `{"question", "order_id?"}` |
 | `GET /api/admin/delays` | admin | Delay reasons across active orders |
@@ -128,6 +129,12 @@ The stream ends after DELIVERED or CANCELLED.
 
 Over the limit: `429 RATE_LIMITED` with `Retry-After`. Replies carry `X-RateLimit-Limit` and `X-RateLimit-Remaining`. `/health`, `/docs`, the payment webhook and the eval hook have no limit. `/health` lists the switched-on features.
 
+## Batching
+
+Two orders go to one rider on one route when the pickups are within 300 m of each other, the drop-offs are within 1.5 km of each other, the rider has not collected the first order yet, and the rider has a free slot. That rider is preferred only if at most 300 m further from the restaurant than the nearest free rider; otherwise the nearest rider gets the order as usual.
+
+Both orders then carry the same `batch_id`. `GET /api/riders/:id/route` lists the stops, and each customer's ETA includes the stops that come before theirs. A batch never has more than two orders.
+
 ## Environment variables
 
 | Name | Default | |
@@ -140,6 +147,7 @@ Over the limit: `429 RATE_LIMITED` with `Retry-After`. Replies carry `X-RateLimi
 | `DISPATCH_RADIUS_M` | `5000` | |
 | `OFFER_TTL_SECONDS` | `30` | |
 | `RATE_LIMIT_ENABLED` | `true` | See Rate limits |
+| `BATCHING_ENABLED` | `true` | See Batching |
 | `RIDER_OFFLINE_SECONDS` | `60` | |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | no key, Groq | Without a key, support answers use templates. `LLM_MODEL` is a comma-separated list, tried in order |
 | `PORT`, `LOG_LEVEL`, `DB_POOL_SIZE` | `3000`, `info`, `15` | |

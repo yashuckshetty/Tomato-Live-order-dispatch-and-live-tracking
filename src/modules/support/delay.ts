@@ -1,7 +1,7 @@
 import type { Ctx } from '../../context.js';
 import type { Order } from '../orders/service.js';
 import { getPosition } from '../riders/locations.js';
-import { travelSeconds } from '../tracking/eta.js';
+import { travelSeconds } from '../tracking/travel.js';
 
 export const DELAY_REASONS = [
   'PAYMENT_PENDING',

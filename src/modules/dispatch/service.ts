@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { Ctx } from '../../context.js';
 import { inTx, type Tx } from '../../db.js';
 import { conflict, notFound } from '../../errors.js';
-import type { LatLng } from '../../geo.js';
 import { addEvent, announce, loadOrder, type Order } from '../orders/service.js';
 import { getPosition, nearbyRiders, type NearbyRider } from '../riders/locations.js';
+import { joinBatch, preferSharedRoute, type Trip } from './batching.js';
 import { releaseSlot, reserveSlot } from './slots.js';
 
 const RETRY_ALL_TRIED_SECONDS = 5;
@@ -49,7 +49,7 @@ async function dispatchNext(ctx: Ctx, passStart: string): Promise<boolean> {
   const result = await inTx(ctx.db, async (tx) => {
     // SKIP LOCKED: a row another worker is handling is passed over, so no order is handled twice at once.
     const { rows } = await tx.query(
-      `SELECT o.id, o.dispatch_round, r.lat, r.lng, extract(epoch FROM clock_timestamp() - o.ready_at)::float AS waited
+      `SELECT o.id, o.dispatch_round, r.lat, r.lng, o.dropoff_lat, o.dropoff_lng, extract(epoch FROM clock_timestamp() - o.ready_at)::float AS waited
        FROM orders o JOIN restaurants r ON r.id = o.restaurant_id
        WHERE o.status = 'READY' AND o.rider_id IS NULL AND o.next_dispatch_at <= clock_timestamp()
          AND (o.dispatch_note IS DISTINCT FROM 'NO_RIDER' OR o.next_dispatch_at <= $1::timestamptz)
@@ -59,7 +59,10 @@ async function dispatchNext(ctx: Ctx, passStart: string): Promise<boolean> {
     const order = rows[0];
     if (!order) return null;
 
-    const pick = await reserveNearest(ctx, tx, order.id, order.dispatch_round, { lat: order.lat, lng: order.lng });
+    const pick = await reserveNearest(ctx, tx, order.id, order.dispatch_round, {
+      pickup: { lat: order.lat, lng: order.lng },
+      dropoff: order.dropoff_lat === null ? null : { lat: order.dropoff_lat, lng: order.dropoff_lng },
+    });
     if (!pick.rider) {
       // Nobody can take it now. retryOrdersNear brings it back when a rider becomes available; this timer only
       // covers riders who drive into range, so it can slow down from 2s to 30s as the order gets older.
@@ -94,9 +97,12 @@ async function dispatchNext(ctx: Ctx, passStart: string): Promise<boolean> {
   return true;
 }
 
-/** Finds the nearest online rider with a free slot who has not had this order in this round, and takes the slot. */
+/**
+ * Finds the nearest online rider with a free slot who has not had this order in this round, and takes the
+ * slot. A rider who can add the order to their route goes first, if almost as near.
+ */
 async function reserveNearest(
-  ctx: Ctx, tx: Tx, orderId: string, round: number, pickup: LatLng,
+  ctx: Ctx, tx: Tx, orderId: string, round: number, trip: Trip,
 ): Promise<{ rider: NearbyRider | null; allTried: boolean }> {
   const { rows } = await tx.query('SELECT rider_id FROM offers WHERE order_id = $1 AND round = $2', [orderId, round]);
   const tried = new Set(rows.map((r) => r.rider_id));
@@ -104,14 +110,15 @@ async function reserveNearest(
   let skippedTried = false;
   // Look at the nearest 100 first; widen only if they are all busy.
   for (const limit of [100, 1000, 10_000]) {
-    const { riders, more } = await nearbyRiders(ctx, pickup, limit);
+    const { riders, more } = await nearbyRiders(ctx, trip.pickup, limit);
     const free = await tx.query('SELECT id FROM riders WHERE id = ANY($1) AND load < capacity', [riders.map((r) => r.id)]);
     const isFree = new Set(free.rows.map((r) => r.id));
-    for (const rider of riders) {
-      if (!isFree.has(rider.id)) continue;
-      if (tried.has(rider.id)) skippedTried = true;
+    const available = riders.filter((r) => isFree.has(r.id));
+    const candidates = available.filter((r) => !tried.has(r.id));
+    if (candidates.length < available.length) skippedTried = true;
+    for (const rider of await preferSharedRoute(ctx, tx, candidates, trip)) {
       // Another worker may have taken the slot since the SELECT; then this is false and we try the next rider.
-      else if (await reserveSlot(tx, rider.id)) return { rider, allTried: false };
+      if (await reserveSlot(tx, rider.id)) return { rider, allTried: false };
     }
     if (!more) break;
   }
@@ -160,6 +167,8 @@ export async function acceptOffer(ctx: Ctx, riderId: string, offerId: string): P
     await tx.query(`UPDATE offers SET status = 'accepted', responded_at = clock_timestamp() WHERE id = $1`, [offerId]);
     await tx.query('UPDATE orders SET rider_id = $2, assigned_at = clock_timestamp() WHERE id = $1', [order.id, riderId]);
     await addEvent(tx, order.id, 'ASSIGNED', { role: 'rider', id: riderId }, { offer_id: offerId });
+    const batch = await joinBatch(ctx, tx, order.id, riderId, order);
+    if (batch) await addEvent(tx, order.id, 'BATCHED', SYSTEM, { batch_id: batch.batchId, with_order_id: batch.with });
     return { order: await loadOrder(tx, order.id), isNew: true };
   });
   if (isNew) await announce(ctx, order);

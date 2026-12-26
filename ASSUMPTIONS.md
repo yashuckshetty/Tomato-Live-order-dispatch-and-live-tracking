@@ -89,5 +89,8 @@ Body: `{"question": "...", "order_id": "optional"}`; `message`, `query`, `text` 
 ## Rate limits
 Limits are per user, so any number of riders and customers can share one IP. They are set well above the evaluation load: a rider may send 100 pings at once (normal is one every 5 seconds), and one customer may create 600 orders at once. The payment webhook is never limited. If Redis does not answer within 0.3 seconds, the request is allowed.
 
+## Batching
+The brief says the nearest rider gets the offer. Batching may pick a rider up to 300 m further away, and only when that rider can add the order to their route. `BATCHING_ENABLED=false` turns this off. Orders without a known drop-off are never batched.
+
 ## Temporary failures
 If PostgreSQL or Redis stays unreachable for several seconds, the answer is `503 SERVICE_UNAVAILABLE` with a `Retry-After` header.

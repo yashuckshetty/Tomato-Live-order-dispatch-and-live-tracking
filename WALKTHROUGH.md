@@ -77,6 +77,12 @@ They get `409 OFFER_EXPIRED`, and nothing changes.
 
 **What if Redis fails while checking a limit?** The request is allowed after 0.3 seconds ("fail open"). A limiter protects the service, so it should not become a reason for the service to stop. The cost is that there is no limit during that time.
 
+**How does batching work, and how is a batch kept to two orders?** `src/modules/dispatch/batching.ts`. When dispatch looks for a rider, riders who can add the order to their route move to the front of the list, but only if they are at most 300 m further away than the nearest one. Capacity is still taken with the same conditional UPDATE, so batching cannot overload anyone. The pair is formed when the rider accepts: the rider row is locked, so two accepts by one rider take turns, and an order joins only while its `batch_id` is still empty.
+
+**What went wrong while building it?** The race test found a deadlock. Setting `orders.rider_id` makes Postgres take a shared lock on the rider row for the foreign key. Two accepts each held that shared lock and then asked for `FOR UPDATE`, so each waited for the other. `FOR NO KEY UPDATE` still makes accepts take turns, but does not conflict with the foreign key lock.
+
+**What does batching cost?** The second customer waits for the first delivery, usually a few minutes, and their ETA says so. In return, one rider does the work of two.
+
 **What happens when the AI provider's free quota runs out?** Free limits are small: about 10 requests a minute and 100 a day for each model. A question costs two requests, one to call the tool and one to answer. A model that replies 429 is skipped until the time it names, and the next model in `LLM_MODEL` is tried. If all are limited, the customer gets the template answer. `source` and `fallback_reason` show which path was taken.
 
 **What if Postgres restarts?** The free host puts the database to sleep every few minutes, so this happens in practice. In `src/db.ts`, a transaction whose connection is lost before COMMIT was sent has been rolled back, so it runs again, for up to 8 seconds. Once COMMIT has been sent, the outcome is unknown, so it is not retried: the client gets 503, and repeating the request is safe for orders, payments and accepts. Every query also has a 2.5 second limit, because a sleeping database can leave a connection dead without closing it, and a query on it would wait forever. `tests/database-restart.test.ts` covers both: it kills every connection repeatedly while orders flow, and it freezes connections through a proxy.

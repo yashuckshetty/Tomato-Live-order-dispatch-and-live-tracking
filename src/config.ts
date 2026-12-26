@@ -17,6 +17,7 @@ const Env = z.object({
   PAYMENT_WEBHOOK_SECRET: z.string().min(8),
   EVAL_HOOKS_ENABLED: flag,
   RATE_LIMIT_ENABLED: flagOnByDefault,
+  BATCHING_ENABLED: flagOnByDefault,
   ADMIN_EMAIL: optional,
   ADMIN_PASSWORD: optional,
   DISPATCH_RADIUS_M: z.coerce.number().positive().default(5000),

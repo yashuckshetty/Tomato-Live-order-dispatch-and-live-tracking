@@ -15,6 +15,8 @@ export interface Order {
   customer_id: string;
   restaurant_id: string;
   rider_id: string | null;
+  /** Shared by two orders delivered on one route. */
+  batch_id: string | null;
   status: Status;
   payment_status: 'pending' | 'paid' | 'refund_due';
   total: number;

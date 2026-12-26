@@ -9,8 +9,9 @@ import { requireRole } from '../auth/tokens.js';
 import { acceptOffer, declineOffer, pendingOffers } from '../dispatch/service.js';
 import { publicOrder } from '../orders/service.js';
 import { computeEta } from '../tracking/eta.js';
+import { planRoute } from '../tracking/route.js';
 import { activeOrders } from './activeOrders.js';
-import { savePing } from './locations.js';
+import { getPosition, savePing } from './locations.js';
 
 const Id = z.object({ id: z.string() });
 const OfferParams = z.object({ id: z.string(), offerId: z.string() });
@@ -60,6 +61,26 @@ export function riderRoutes(app: App, ctx: Ctx) {
     '/api/riders/:id/offers',
     { onRequest: self, schema: { tags: ['riders'], summary: 'Your open offers', params: Id } },
     async (req) => ({ offers: await pendingOffers(ctx, req.params.id) }),
+  );
+
+  r.get(
+    '/api/riders/:id/route',
+    {
+      onRequest: self,
+      schema: {
+        tags: ['riders'],
+        summary: 'Your next stops, in order',
+        description: 'Covers every order you carry. Orders with the same batch_id are delivered on one route.',
+        params: Id,
+      },
+    },
+    async (req) => {
+      const [orders, at] = await Promise.all([activeOrders(ctx, req.params.id), getPosition(ctx, req.params.id)]);
+      return {
+        orders: orders.map((o) => ({ order_id: o.id, status: o.status, batch_id: o.batch_id })),
+        stops: at ? planRoute(at, orders) : [],
+      };
+    },
   );
 
   r.post(

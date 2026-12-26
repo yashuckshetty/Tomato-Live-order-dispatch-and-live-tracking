@@ -1,3 +1,4 @@
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
@@ -30,6 +31,8 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   registerErrorHandling(app);
+  // Time spent inside this server, so a client can tell a slow server from a slow network.
+  app.addHook('onSend', async (_req, reply) => void reply.header('server-timing', `app;dur=${reply.elapsedTime.toFixed(1)}`));
 
   // Many clients send "Content-Type: application/json" with no body on action endpoints such as accept.
   app.removeContentTypeParser('application/json');
@@ -67,18 +70,35 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
   await app.register(swaggerUi, { routePrefix: '/docs' });
 
   app.get('/', { schema: { hide: true } }, async (_req, reply) => reply.redirect('/docs'));
+  const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+  loopDelay.enable();
+  app.addHook('onClose', async () => void loopDelay.disable());
   app.get('/health', { schema: { tags: ['system'], security: [] } }, async (req, reply) => {
-    const up = (p: Promise<unknown>) =>
+    // Read before our own query joins the queue. db_waiting above 0 means requests are queueing for Postgres.
+    const load: Record<string, number> = {
+      db_connections: ctx.db.totalCount,
+      db_idle: ctx.db.idleCount,
+      db_waiting: ctx.db.waitingCount,
+      event_loop_p99_ms: Math.round(loopDelay.percentile(99) / 1e6),
+      memory_mb: Math.round(process.memoryUsage.rss() / 1e6),
+      uptime_s: Math.round(process.uptime()),
+    };
+    loopDelay.reset();
+    const started = performance.now();
+    const up = (name: string, p: Promise<unknown>) =>
       p.then(
-        () => 'up',
+        () => {
+          load[`${name}_ms`] = Math.round(performance.now() - started);
+          return 'up';
+        },
         (err) => {
           req.log.error({ err: err.message }, 'health check failed');
           return 'down';
         },
       );
-    const [postgres, redis] = await Promise.all([up(ctx.db.query('SELECT 1')), up(ctx.redis.ping())]);
+    const [postgres, redis] = await Promise.all([up('postgres', ctx.db.query('SELECT 1')), up('redis', ctx.redis.ping())]);
     const ok = postgres === 'up' && redis === 'up';
-    return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis });
+    return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis, load });
   });
 
   authRoutes(app, ctx);

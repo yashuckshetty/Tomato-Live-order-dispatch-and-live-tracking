@@ -5,7 +5,7 @@ import { computeEta, type Eta } from '../tracking/eta.js';
 import { classifyDelay, type Delay, type DelayReason } from './delay.js';
 
 export interface Facts {
-  status?: { order_id: string; status: Status; payment_status: string; rider_assigned: boolean; eta: Eta };
+  status?: { order_id: string; status: Status; meaning: string; payment_status: string; rider_assigned: boolean; eta: Eta };
   delay?: Delay & { explanation: string };
 }
 
@@ -32,6 +32,7 @@ export const makeTools = (ctx: Ctx, order: Order) => ({
       (facts.status = {
         order_id: order.id,
         status: order.status,
+        meaning: describe(order.status, order.rider_id !== null),
         payment_status: order.payment_status,
         rider_assigned: order.rider_id !== null,
         eta: await computeEta(ctx, order),
@@ -56,11 +57,12 @@ const DESCRIBE: Record<Status, string> = {
   CANCELLED: 'Your order was cancelled.',
 };
 
+/** Also given to the model, so it does not have to guess what a status such as PLACED means. */
+const describe = (status: Status, riderAssigned: boolean) =>
+  status !== 'READY' ? DESCRIBE[status] : `${DESCRIBE.READY} ${riderAssigned ? 'A rider is on the way to collect it.' : 'We are finding a rider for it.'}`;
+
 export function templateAnswer({ status, delay }: Required<Facts>): string {
-  const parts = [DESCRIBE[status.status]];
-  if (status.status === 'READY') {
-    parts.push(status.rider_assigned ? 'A rider is on the way to collect it.' : 'We are finding a rider for it.');
-  }
+  const parts = [status.meaning];
   if (status.eta.eta_minutes !== null) parts.push(`The estimated time to delivery is about ${status.eta.eta_minutes} minutes.`);
   if (delay.reason === 'ON_TIME') {
     if (status.status !== 'DELIVERED') parts.push('It is running on schedule.');
@@ -80,6 +82,8 @@ const CLAIMS: [RegExp, (f: Required<Facts>) => boolean][] = [
   [/\brefund/i, (f) => f.status.payment_status === 'refund_due'],
   [/\b(on time|on schedule|not late|no delay)\b/i, (f) => !f.delay.is_late],
   [/\brider (has been |is |was )?assigned\b/i, (f) => f.status.rider_assigned],
+  // Riders are only looked for once the food is READY.
+  [/\b(being assigned|assigning|(finding|looking for|searching for|waiting for) (a|another|the next|an available) rider)\b/i, (f) => f.status.status === 'READY' && !f.status.rider_assigned],
 ];
 
 /**

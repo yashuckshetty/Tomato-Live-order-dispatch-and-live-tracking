@@ -46,10 +46,12 @@ export function supportRoutes(app: App, ctx: Ctx) {
 
       const facts: Facts = {};
       let answer: string | undefined;
+      let fallback_reason: 'NO_LLM_KEY' | 'LLM_FAILED' | 'REPLY_NOT_GROUNDED' | null = ctx.cfg.LLM_API_KEY ? null : 'NO_LLM_KEY';
       if (ctx.cfg.LLM_API_KEY) {
         try {
           answer = await askLlm(ctx, question, tools, facts);
         } catch (err) {
+          fallback_reason = 'LLM_FAILED';
           req.log.warn({ err: (err as Error).message }, 'LLM failed, using the template');
         }
       }
@@ -61,6 +63,7 @@ export function supportRoutes(app: App, ctx: Ctx) {
       if (answer !== undefined && (!calledTools || contradicts(answer, known))) {
         req.log.warn('LLM reply did not match the order data, using the template');
         answer = undefined;
+        fallback_reason = 'REPLY_NOT_GROUNDED';
       }
 
       return {
@@ -74,6 +77,7 @@ export function supportRoutes(app: App, ctx: Ctx) {
         late_by_seconds: known.delay.late_by_seconds,
         tools_used: Object.keys(tools),
         source: answer === undefined ? 'template' : 'llm',
+        fallback_reason,
       };
     },
   );

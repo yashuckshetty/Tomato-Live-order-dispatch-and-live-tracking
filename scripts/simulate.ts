@@ -7,7 +7,7 @@
 import { parseArgs } from 'node:util';
 import pg from 'pg';
 import {
-  accept, actors, BASE, call, latencies, move, north, offersOf, percentile, ping, randomPlace, readyOrder, sleep, track, type Person, type Point,
+  accept, actors, BASE, call, latencies, move, north, offersOf, percentile, ping, randomPlace, readyOrder, serverTimes, sleep, track, type Person, type Point,
 } from './client.js';
 
 const { values: args } = parseArgs({
@@ -172,6 +172,7 @@ if (args.db) {
 console.log(`\n${JSON.stringify(count)}`);
 console.log(`READY to first offer seen (riders poll every 1s): p50 ${percentile(toOffer, 0.5)} ms, p95 ${percentile(toOffer, 0.95)} ms, max ${percentile(toOffer, 1)} ms`);
 console.log(`${latencies.length} requests: p50 ${percentile(latencies, 0.5)} ms, p95 ${percentile(latencies, 0.95)} ms, p99 ${percentile(latencies, 0.99)} ms`);
+if (serverTimes.length) console.log(`  of which inside the server: p50 ${percentile(serverTimes, 0.5)} ms, p95 ${percentile(serverTimes, 0.95)} ms, p99 ${percentile(serverTimes, 0.99)} ms`);
 console.log(`tracking streams checked: ${streamed?.length ?? 0}`);
 console.log(problems.length ? `\nFAILED: ${problems.length} problem(s)` : `\nPASSED: ${count.delivered}/${ORDERS} delivered, no double assignment, no rider over capacity, nothing stuck`);
 process.exit(problems.length ? 1 : 0);

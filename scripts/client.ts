@@ -23,8 +23,37 @@ export const north = (p: Point, m: number): Point => ({ lat: p.lat + m / 111_195
 /** A random spot, so riders left over from an earlier run are never within range. */
 export const randomPlace = (): Point => ({ lat: -50 + Math.random() * 100, lng: -170 + Math.random() * 340 });
 
+/**
+ * At most this many requests at once. fetch reuses idle connections, so this also caps open sockets:
+ * a home network drops connections when hundreds are opened in the same second.
+ */
+const MAX_IN_FLIGHT = Number(process.env.MAX_IN_FLIGHT ?? 60);
+let inFlight = 0;
+const waiting: (() => void)[] = [];
+async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (inFlight >= MAX_IN_FLIGHT) await new Promise<void>((r) => waiting.push(r));
+  else inFlight++;
+  try {
+    return await fn();
+  } finally {
+    const next = waiting.shift();
+    if (next) next(); // hands the slot straight over
+    else inFlight--;
+  }
+}
+
+/** Time from sending a request to its full reply; waiting for a slot is not included. */
 export const latencies: number[] = [];
-export async function call(method: string, path: string, o: { token?: string; body?: unknown; headers?: Record<string, string> } = {}) {
+/** The part of each request spent inside the server, from its Server-Timing header. */
+export const serverTimes: number[] = [];
+interface CallOptions {
+  token?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+export const call = (method: string, path: string, o: CallOptions = {}) => withSlot(() => send(method, path, o));
+
+async function send(method: string, path: string, o: CallOptions) {
   const started = performance.now();
   const res = await fetch(BASE + path, {
     method,
@@ -35,9 +64,13 @@ export async function call(method: string, path: string, o: { token?: string; bo
     },
     body: o.body === undefined ? undefined : typeof o.body === 'string' ? o.body : JSON.stringify(o.body),
     signal: AbortSignal.timeout(20_000),
+  }).catch((err) => {
+    throw new Error(`${method} ${path.replace(/[0-9a-f-]{36}/g, ':id')}: ${err.cause?.code ?? err.message}`); // say why, not just "fetch failed"
   });
   const text = await res.text();
   latencies.push(performance.now() - started);
+  const spent = /app;dur=([\d.]+)/.exec(res.headers.get('server-timing') ?? '');
+  if (spent) serverTimes.push(Number(spent[1]));
   let body: any = text;
   try {
     body = JSON.parse(text);

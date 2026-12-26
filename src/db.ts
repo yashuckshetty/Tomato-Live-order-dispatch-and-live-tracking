@@ -6,10 +6,17 @@ export type Tx = pg.PoolClient;
 
 const RETRY_FOR_MS = 8000;
 
-/** Postgres refused us or cancelled the statement because it is stopping or starting: nothing was executed. */
-const notExecuted = (err: any) => ['ECONNREFUSED', '57P01', '57P03'].includes(err?.code);
-/** The connection broke. Whether the last statement took effect is unknown. */
-const connectionLost = (err: any) => ['ECONNRESET', 'EPIPE'].includes(err?.code) || /^Connection terminated|not queryable/.test(err?.message ?? '');
+/**
+ * Nothing was executed: we could not connect, or Postgres cancelled the statement because it is stopping,
+ * starting or out of connections. Host lookup and routing errors happen while a hosted database restarts.
+ */
+const NOT_EXECUTED = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', '57P01', '57P03', '53300'];
+const notExecuted = (err: any) => NOT_EXECUTED.includes(err?.code);
+/** The connection broke. Whether the last statement took effect is unknown. (57P02 and 08xxx: server crash, connection failure.) */
+const connectionLost = (err: any) =>
+  ['ECONNRESET', 'EPIPE', 'ETIMEDOUT', '57P02'].includes(err?.code) ||
+  /^08/.test(err?.code ?? '') ||
+  /^Connection terminated|not queryable/.test(err?.message ?? '');
 export const isDbUnavailable = (err: any) => notExecuted(err) || connectionLost(err) || /trying to connect/.test(err?.message ?? '');
 
 /** Rides out a short database restart instead of failing the request. */

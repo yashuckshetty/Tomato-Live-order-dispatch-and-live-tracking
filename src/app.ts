@@ -5,7 +5,7 @@ import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import type { Config } from './config.js';
 import { closeContext, createContext, type Ctx } from './context.js';
-import { registerErrorHandling } from './errors.js';
+import { faults, registerErrorHandling } from './errors.js';
 import { authRoutes } from './modules/auth/routes.js';
 import { startDispatch } from './modules/dispatch/worker.js';
 import { evalRoutes } from './modules/eval/routes.js';
@@ -106,7 +106,7 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
       check('redis', async () => Number(/uptime_in_seconds:(\d+)/.exec(await ctx.redis.info('server'))?.[1])),
     ]);
     const ok = postgres === 'up' && redis === 'up';
-    return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis, load });
+    return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis, load, faults });
   });
 
   authRoutes(app, ctx);

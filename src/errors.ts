@@ -24,6 +24,13 @@ const body = (code: string, message: string, details?: unknown) => ({
   error: { code, message, ...(details === undefined ? {} : { details }) },
 });
 
+/** How often each kind of server fault happened since boot. Shown in /health; holds codes only, never messages. */
+export const faults: Record<string, number> = {};
+const countFault = (err: any) => {
+  const kind = String(err.code ?? err.name ?? 'unknown').slice(0, 40);
+  faults[kind] = (faults[kind] ?? 0) + 1;
+};
+
 export function registerErrorHandling(app: FastifyInstance) {
   app.setNotFoundHandler((_req, reply) => reply.code(404).send(body('NOT_FOUND', 'Route not found')));
 
@@ -43,6 +50,7 @@ export function registerErrorHandling(app: FastifyInstance) {
     if (err.code === '22P05' || err.code === '22021') {
       return reply.code(400).send(body('VALIDATION_ERROR', 'Text contains characters that cannot be stored'));
     }
+    countFault(err);
     if (isDbUnavailable(err) || err.name === 'MaxRetriesPerRequestError') {
       req.log.error({ err: err.message }, 'database unavailable');
       return reply.code(503).header('retry-after', '2').send(body('SERVICE_UNAVAILABLE', 'Please try again in a moment'));

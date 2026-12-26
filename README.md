@@ -69,15 +69,14 @@ Measured on one developer laptop, with the server, databases and simulator all o
 
 Simulated riders check for offers once a second, so most of that time is waiting for their next check.
 
-Measured on the live URL (Railway's free plan), 300 orders in 120s with 100 riders, on 26 December 2026:
+Measured on the live URL (Railway's free plan), 300 orders in 120s with 100 riders, on 27 December 2026. All features were on, and PostgreSQL restarted in the middle of the run:
 
 | Measure | Result |
 |---|---|
 | Delivered | 300 of 300, no double assignments, no rider over capacity |
-| READY to first offer, by the server's clock | p50 29 ms, p95 52 ms, max 448 ms |
-| Time inside the server, 17,316 requests | p50 5 ms, p95 26 ms, p99 46 ms |
-
-These are from one good run. A PostgreSQL restart during a run (see the limits below) adds delays of seconds.
+| READY to first offer, by the server's clock | p50 46 ms, p95 113 ms, max 391 ms |
+| Time inside the server, 14,823 requests | p50 21 ms, p95 83 ms, p99 152 ms |
+| Server faults | 0 |
 
 Every response carries a `Server-Timing` header with the time spent inside the server, which separates a slow server from a slow network. The test client sends all HTTPS requests over one HTTP/2 connection, because opening hundreds of connections at once overloads a home network.
 

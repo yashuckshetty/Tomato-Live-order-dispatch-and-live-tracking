@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { hasZodFastifySchemaValidationErrors } from 'fastify-type-provider-zod';
+import { isDbUnavailable } from './db.js';
 
 /** Every error the API returns has the shape { error: { code, message, details? } }. */
 export class AppError extends Error {
@@ -41,6 +42,10 @@ export function registerErrorHandling(app: FastifyInstance) {
     // Postgres cannot store the NUL character in text or JSON. That is bad input, not a server fault.
     if (err.code === '22P05' || err.code === '22021') {
       return reply.code(400).send(body('VALIDATION_ERROR', 'Text contains characters that cannot be stored'));
+    }
+    if (isDbUnavailable(err) || err.name === 'MaxRetriesPerRequestError') {
+      req.log.error({ err: err.message }, 'database unavailable');
+      return reply.code(503).header('retry-after', '2').send(body('SERVICE_UNAVAILABLE', 'Please try again in a moment'));
     }
     req.log.error({ err }, 'unhandled error');
     return reply.code(500).send(body('INTERNAL_ERROR', 'Something went wrong'));

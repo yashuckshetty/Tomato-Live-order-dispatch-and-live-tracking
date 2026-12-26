@@ -4,9 +4,9 @@ import type { App } from '../../app.js';
 import type { Ctx } from '../../context.js';
 import { requireRole, type Actor } from '../auth/tokens.js';
 import { assertOwner, loadOrder, ORDER_SELECT, rowToOrder } from '../orders/service.js';
-import { contradicts, makeTools, templateAnswer, type Facts } from './answer.js';
+import { findContradiction, makeTools, templateAnswer, type Facts } from './answer.js';
 import { classifyDelay, DELAY_REASONS, type DelayReason } from './delay.js';
-import { askLlm } from './llm.js';
+import { askLlm, RateLimited } from './llm.js';
 
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
 
@@ -46,24 +46,25 @@ export function supportRoutes(app: App, ctx: Ctx) {
 
       const facts: Facts = {};
       let answer: string | undefined;
-      let fallback_reason: 'NO_LLM_KEY' | 'LLM_FAILED' | 'REPLY_NOT_GROUNDED' | null = ctx.cfg.LLM_API_KEY ? null : 'NO_LLM_KEY';
+      let fallback_reason: string | null = ctx.cfg.LLM_API_KEY ? null : 'NO_LLM_KEY';
       if (ctx.cfg.LLM_API_KEY) {
         try {
           answer = await askLlm(ctx, question, tools, facts);
         } catch (err) {
-          fallback_reason = 'LLM_FAILED';
-          req.log.warn({ err: (err as Error).message }, 'LLM failed, using the template');
+          fallback_reason = err instanceof RateLimited ? 'LLM_RATE_LIMITED' : 'LLM_FAILED';
         }
       }
-      // A reply written without calling the tools cannot be grounded, so it is not used.
-      const calledTools = Boolean(facts.status);
-      facts.status ??= await tools.get_order_status.run(facts);
-      facts.delay ??= await tools.get_delay_reason.run(facts);
+      // A reply written without calling the tool cannot be grounded, so it is not used.
+      const calledTool = Boolean(facts.status);
+      if (!calledTool) await tools.get_order_details.run(facts);
       const known = facts as Required<Facts>;
-      if (answer !== undefined && (!calledTools || contradicts(answer, known))) {
-        req.log.warn('LLM reply did not match the order data, using the template');
-        answer = undefined;
-        fallback_reason = 'REPLY_NOT_GROUNDED';
+      if (answer !== undefined) {
+        const problem = calledTool ? findContradiction(answer, known) : 'TOOL_NOT_CALLED';
+        if (problem) {
+          req.log.warn({ problem, answer }, 'LLM reply does not match the order data, using the template');
+          fallback_reason = `REPLY_REJECTED_${problem}`;
+          answer = undefined;
+        }
       }
 
       return {

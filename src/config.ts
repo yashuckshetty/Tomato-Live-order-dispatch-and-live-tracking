@@ -21,7 +21,8 @@ const Env = z.object({
   RIDER_OFFLINE_SECONDS: z.coerce.number().positive().default(60),
   LLM_API_KEY: optional,
   LLM_BASE_URL: z.string().default('https://api.groq.com/openai/v1'),
-  LLM_MODEL: z.string().default('openai/gpt-oss-120b'),
+  /** Tried in this order. */
+  LLM_MODEL: z.string().default('openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b'),
 });
 
 export type Config = z.infer<typeof Env>;

@@ -22,27 +22,25 @@ const EXPLAIN: Record<DelayReason, string> = {
 };
 
 /**
- * Read-only tools. They take no arguments and are bound to one order that was already checked to belong
- * to the caller, so nothing written in a question can make the model read someone else's order.
+ * The model's read-only tool. It takes no arguments and is bound to one order that was already checked to
+ * belong to the caller, so nothing written in a question can make the model read someone else's order.
+ * One tool rather than two, because every extra round trip uses up the provider's small free quota.
  */
 export const makeTools = (ctx: Ctx, order: Order) => ({
-  get_order_status: {
-    description: "Current status, payment state and ETA of the customer's order",
-    run: async (facts: Facts) =>
-      (facts.status = {
+  get_order_details: {
+    description: "The customer's order: current status, payment state, ETA, whether it is late, and why",
+    run: async (facts: Facts) => {
+      const [eta, delay] = await Promise.all([computeEta(ctx, order), classifyDelay(ctx, order)]);
+      facts.status = {
         order_id: order.id,
         status: order.status,
         meaning: describe(order.status, order.rider_id !== null),
         payment_status: order.payment_status,
         rider_assigned: order.rider_id !== null,
-        eta: await computeEta(ctx, order),
-      }),
-  },
-  get_delay_reason: {
-    description: "Whether the customer's order is late, and why",
-    run: async (facts: Facts) => {
-      const delay = await classifyDelay(ctx, order);
-      return (facts.delay = { ...delay, explanation: EXPLAIN[delay.reason] });
+        eta,
+      };
+      facts.delay = { ...delay, explanation: EXPLAIN[delay.reason] };
+      return facts;
     },
   },
 });
@@ -75,9 +73,10 @@ export function templateAnswer({ status, delay }: Required<Facts>): string {
 /** Phrases that claim something about the order, and the statuses in which each is true. */
 const CLAIMS: [RegExp, (f: Required<Facts>) => boolean][] = [
   [/\bdelivered\b/i, (f) => f.status.status === 'DELIVERED'],
+  [/\b(will not|won['\u2019]t|cannot|can['\u2019]t|never) (be|get|arrive)\b/i, () => false],
   [/\bcancel/i, (f) => f.status.status === 'CANCELLED'],
   [/\b(picked[ _-]?up|collected|out for delivery|(on (the|its|their) way|heading|en route) to you)\b/i, (f) => ['PICKED_UP', 'DELIVERED'].includes(f.status.status)],
-  [/\b(is|food is|now) ready\b/i, (f) => f.status.status === 'READY'],
+  [/\bready\b/i, (f) => f.status.status === 'READY'],
   [/\b(being prepared|preparing|cooking)\b/i, (f) => f.status.status === 'ACCEPTED'],
   [/\brefund/i, (f) => f.status.payment_status === 'refund_due'],
   [/\b(on time|on schedule|not late|no delay)\b/i, (f) => !f.delay.is_late],
@@ -86,14 +85,33 @@ const CLAIMS: [RegExp, (f: Required<Facts>) => boolean][] = [
   [/\b(being assigned|assigning|(finding|looking for|searching for|waiting for) (a|another|the next|an available) rider)\b/i, (f) => f.status.status === 'READY' && !f.status.rider_assigned],
 ];
 
+const NEGATED = /\bnot\b|n['\u2019]t\b/i;
+/** "will be delivered in 10 minutes", "once it is picked up": fine for a step that is still to come. */
+const FUTURE = /\b(yet to|will|should|expected|estimated|once|until|before|when|after)\b/i;
+const IS_STEP = /delivered|picked|ready|prepar/;
+
+/** False if the text claims something untrue, or says that something true has not happened yet. */
+function claimHolds(text: string, claim: RegExp, isTrue: boolean): boolean {
+  for (const match of text.matchAll(new RegExp(claim, 'gi'))) {
+    // Only the few words just before the claim, in the same part of the sentence, can change its meaning.
+    const clause = text.slice(0, match.index).split(/[.,;:!?\n]|\b(?:and|but|because|so)\b/i).pop()!;
+    const before = clause.trim().split(/\s+/).slice(-5).join(' ');
+    const notYet = NEGATED.test(before) || (IS_STEP.test(claim.source) && FUTURE.test(before));
+    if (notYet === isTrue) return false;
+  }
+  return true;
+}
+
 /**
- * Strict on purpose: a false alarm only means the customer gets the template answer. The reply must name
- * the true situation, make no claim that is false, and contain no number that did not come from a tool.
+ * Strict on purpose: a false alarm only means the customer gets the template answer. The reply must make
+ * no claim that is false, and contain no number that did not come from a tool.
+ * Returns what is wrong, or null if the reply can be used.
  */
-export function contradicts(text: string, facts: Required<Facts>): boolean {
-  if (!text.trim() || text.length > 700) return true;
-  if (CLAIMS.some(([claim, isTrue]) => claim.test(text) && !isTrue(facts))) return true;
+export function findContradiction(text: string, facts: Required<Facts>): string | null {
+  if (!text.trim()) return 'EMPTY';
+  if (text.length > 700) return 'TOO_LONG';
+  if (CLAIMS.some(([claim, isTrue]) => !claimHolds(text, claim, isTrue(facts)))) return 'FALSE_CLAIM';
   const allowed = new Set([facts.status.eta.eta_minutes, Math.round(facts.delay.late_by_seconds / 60)].map(String));
   const numbers = text.replaceAll(facts.status.order_id, '').match(/\d+/g) ?? [];
-  return numbers.some((n) => !allowed.has(n));
+  return numbers.some((n) => !allowed.has(n)) ? 'UNKNOWN_NUMBER' : null;
 }

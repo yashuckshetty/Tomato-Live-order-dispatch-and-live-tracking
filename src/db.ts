@@ -4,25 +4,64 @@ import pg from 'pg';
 export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
 
-export function createDb(url: string, max: number): Db {
-  return new pg.Pool({ connectionString: url, max, connectionTimeoutMillis: 10_000 });
+const RETRY_FOR_MS = 8000;
+
+/** Postgres refused us or cancelled the statement because it is stopping or starting: nothing was executed. */
+const notExecuted = (err: any) => ['ECONNREFUSED', '57P01', '57P03'].includes(err?.code);
+/** The connection broke. Whether the last statement took effect is unknown. */
+const connectionLost = (err: any) => ['ECONNRESET', 'EPIPE'].includes(err?.code) || /^Connection terminated|not queryable/.test(err?.message ?? '');
+export const isDbUnavailable = (err: any) => notExecuted(err) || connectionLost(err) || /trying to connect/.test(err?.message ?? '');
+
+/** Rides out a short database restart instead of failing the request. */
+async function retrying<T>(attempt: () => Promise<T>, isSafe: (err: unknown) => boolean): Promise<T> {
+  for (const end = Date.now() + RETRY_FOR_MS; ; await new Promise((r) => setTimeout(r, 300))) {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!isSafe(err) || Date.now() > end) throw err;
+    }
+  }
 }
 
-/** Runs fn in one transaction: commit if it returns, roll back if it throws. */
+export function createDb(url: string, max: number): Db {
+  const db = new pg.Pool({ connectionString: url, max, connectionTimeoutMillis: 10_000 });
+  // Without a listener, losing a connection that is in use would crash the whole process. The query that
+  // was running rejects as well, so the error is still handled there.
+  db.on('connect', (client) => client.on('error', () => {}));
+  const query = db.query.bind(db) as (...args: unknown[]) => Promise<any>;
+  db.query = ((...args: unknown[]) => {
+    const readOnly = /^\s*SELECT\b/i.test(String(args[0])); // a read can always be repeated
+    return retrying(() => query(...args), (err) => notExecuted(err) || (readOnly && connectionLost(err)));
+  }) as typeof db.query;
+  return db;
+}
+
+/**
+ * Runs fn in one transaction: commit if it returns, roll back if it throws. If the connection is lost
+ * before COMMIT was sent, Postgres has rolled back, so fn runs again. It must therefore only touch the
+ * database. After COMMIT was sent the outcome is unknown, so that is never retried.
+ */
 export async function inTx<T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> {
-  const tx = await db.connect();
-  let broken: Error | undefined;
-  try {
-    await tx.query('BEGIN');
-    const result = await fn(tx);
-    await tx.query('COMMIT');
-    return result;
-  } catch (err) {
-    await tx.query('ROLLBACK').catch((e) => (broken = e));
-    throw err;
-  } finally {
-    tx.release(broken); // a connection that could not roll back is thrown away
-  }
+  let commitSent = false;
+  return retrying(
+    async () => {
+      const tx = await db.connect();
+      let broken: Error | undefined;
+      try {
+        await tx.query('BEGIN');
+        const result = await fn(tx);
+        commitSent = true;
+        await tx.query('COMMIT');
+        return result;
+      } catch (err) {
+        await tx.query('ROLLBACK').catch((e) => (broken = e));
+        throw err;
+      } finally {
+        tx.release(broken); // a connection that could not roll back is thrown away
+      }
+    },
+    (err) => !commitSent && (notExecuted(err) || connectionLost(err)),
+  );
 }
 
 export async function migrate(db: Db) {

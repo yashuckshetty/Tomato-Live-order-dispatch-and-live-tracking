@@ -34,16 +34,18 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
   // Time spent inside this server, so a client can tell a slow server from a slow network.
   app.addHook('onSend', async (_req, reply) => void reply.header('server-timing', `app;dur=${reply.elapsedTime.toFixed(1)}`));
 
-  // Many clients send "Content-Type: application/json" with no body on action endpoints such as accept.
-  app.removeContentTypeParser('application/json');
-  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+  // Action endpoints such as accept need no body, and clients say "no body" in several ways: a JSON content
+  // type with nothing after it, or (HTTP/2 through a proxy) an empty chunked body with no content type.
+  const parseJson = (_req: unknown, body: string | Buffer, done: (err: Error | null, value?: unknown) => void) => {
     if (body === '') return done(null, {});
     try {
       done(null, JSON.parse(body as string));
     } catch {
       done(Object.assign(new Error('Body is not valid JSON'), { statusCode: 400 }));
     }
-  });
+  };
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser(['application/json', '*'], { parseAs: 'string' }, parseJson);
 
   const ctx = createContext(cfg, app.log as FastifyBaseLogger);
   let stopDispatch = async () => {};

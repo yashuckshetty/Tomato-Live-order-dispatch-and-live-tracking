@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { connect, type ClientHttp2Session } from 'node:http2';
 import { signPayload } from '../src/modules/payments/signature.js';
 
 export const BASE = (process.env.BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
@@ -23,11 +24,8 @@ export const north = (p: Point, m: number): Point => ({ lat: p.lat + m / 111_195
 /** A random spot, so riders left over from an earlier run are never within range. */
 export const randomPlace = (): Point => ({ lat: -50 + Math.random() * 100, lng: -170 + Math.random() * 340 });
 
-/**
- * At most this many requests at once. fetch reuses idle connections, so this also caps open sockets:
- * a home network drops connections when hundreds are opened in the same second.
- */
-const MAX_IN_FLIGHT = Number(process.env.MAX_IN_FLIGHT ?? 60);
+/** At most this many requests at once. An HTTP/2 connection to a typical host allows 100. */
+const MAX_IN_FLIGHT = Number(process.env.MAX_IN_FLIGHT ?? 80);
 let inFlight = 0;
 const waiting: (() => void)[] = [];
 async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
@@ -53,27 +51,63 @@ interface CallOptions {
 }
 export const call = (method: string, path: string, o: CallOptions = {}) => withSlot(() => send(method, path, o));
 
+interface Reply {
+  status: number;
+  text: string;
+  timing: string;
+}
+
+/**
+ * All HTTPS requests share one HTTP/2 connection. Opening a TLS connection per request, hundreds in a few
+ * seconds, overloads a home network and then the test measures the network instead of the server.
+ */
+let session: ClientHttp2Session | undefined;
+function overHttp2(method: string, path: string, headers: Record<string, string>, body?: string): Promise<Reply> {
+  if (!session || session.closed || session.destroyed) {
+    session = connect(BASE);
+    session.on('error', () => session?.destroy()); // the requests on it report the error themselves
+  }
+  const req = session.request({ ':method': method, ':path': path, ...headers });
+  return new Promise((resolve, reject) => {
+    let status = 0;
+    let timing = '';
+    let text = '';
+    req.setEncoding('utf8');
+    req.setTimeout(20_000, () => req.destroy(new Error('no reply for 20s')));
+    req.on('response', (h) => {
+      status = Number(h[':status']);
+      timing = String(h['server-timing'] ?? '');
+    });
+    req.on('data', (chunk) => (text += chunk));
+    req.on('end', () => resolve({ status, text, timing }));
+    req.on('error', reject);
+    req.on('close', () => reject(new Error('connection closed'))); // no effect after 'end'
+    req.end(body);
+  });
+}
+
+async function overFetch(method: string, path: string, headers: Record<string, string>, body?: string): Promise<Reply> {
+  const res = await fetch(BASE + path, { method, headers, body, signal: AbortSignal.timeout(20_000) });
+  return { status: res.status, text: await res.text(), timing: res.headers.get('server-timing') ?? '' };
+}
+
 async function send(method: string, path: string, o: CallOptions) {
+  const headers = {
+    ...(o.body === undefined ? {} : { 'content-type': 'application/json' }),
+    ...(o.token ? { authorization: `Bearer ${o.token}` } : {}),
+    ...o.headers,
+  };
+  const raw = o.body === undefined ? undefined : typeof o.body === 'string' ? o.body : JSON.stringify(o.body);
   const started = performance.now();
-  const res = await fetch(BASE + path, {
-    method,
-    headers: {
-      ...(o.body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(o.token ? { authorization: `Bearer ${o.token}` } : {}),
-      ...o.headers,
-    },
-    body: o.body === undefined ? undefined : typeof o.body === 'string' ? o.body : JSON.stringify(o.body),
-    signal: AbortSignal.timeout(20_000),
-  }).catch((err) => {
+  const res = await (BASE.startsWith('https:') ? overHttp2 : overFetch)(method, path, headers, raw).catch((err) => {
     throw new Error(`${method} ${path.replace(/[0-9a-f-]{36}/g, ':id')}: ${err.cause?.code ?? err.message}`); // say why, not just "fetch failed"
   });
-  const text = await res.text();
   latencies.push(performance.now() - started);
-  const spent = /app;dur=([\d.]+)/.exec(res.headers.get('server-timing') ?? '');
+  const spent = /app;dur=([\d.]+)/.exec(res.timing);
   if (spent) serverTimes.push(Number(spent[1]));
-  let body: any = text;
+  let body: any = res.text;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(res.text);
   } catch {
     /* not JSON */
   }

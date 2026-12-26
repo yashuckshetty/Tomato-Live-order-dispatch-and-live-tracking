@@ -129,11 +129,18 @@ async function runOrder(i: number) {
 const streams: Promise<string[]>[] = [];
 
 const riderLoops = riders.map((r, i) => runRider(r, i).catch((err) => problem(`rider loop crashed: ${err}`)));
+// The server's own view of its load, sampled every 3 seconds.
+const worst: Record<string, number> = {};
+const gauges = setInterval(async () => {
+  const { load } = (await call('GET', '/health').catch(() => ({ body: {} }))).body;
+  for (const k of ['db_waiting', 'postgres_ms', 'redis_ms', 'event_loop_p99_ms', 'memory_mb']) worst[k] = Math.max(worst[k] ?? 0, load?.[k] ?? 0);
+}, 3000);
 const progress = setInterval(() => console.log(`  placed ${orders.length}  accepted ${count.accepted}  delivered ${count.delivered}`), 15_000);
 await Promise.all(Array.from({ length: ORDERS }, (_, i) => runOrder(i).catch((err) => problem(`order ${i} failed: ${err.message}`))));
 while (count.delivered < ORDERS && Date.now() < DEADLINE) await sleep(250);
 finished = true;
 clearInterval(progress);
+clearInterval(gauges);
 await Promise.all(riderLoops);
 await Promise.all(sideWork);
 
@@ -173,6 +180,7 @@ console.log(`\n${JSON.stringify(count)}`);
 console.log(`READY to first offer seen (riders poll every 1s): p50 ${percentile(toOffer, 0.5)} ms, p95 ${percentile(toOffer, 0.95)} ms, max ${percentile(toOffer, 1)} ms`);
 console.log(`${latencies.length} requests: p50 ${percentile(latencies, 0.5)} ms, p95 ${percentile(latencies, 0.95)} ms, p99 ${percentile(latencies, 0.99)} ms`);
 if (serverTimes.length) console.log(`  of which inside the server: p50 ${percentile(serverTimes, 0.5)} ms, p95 ${percentile(serverTimes, 0.95)} ms, p99 ${percentile(serverTimes, 0.99)} ms`);
+console.log(`worst server gauges: ${JSON.stringify(worst)}`);
 console.log(`tracking streams checked: ${streamed?.length ?? 0}`);
 console.log(problems.length ? `\nFAILED: ${problems.length} problem(s)` : `\nPASSED: ${count.delivered}/${ORDERS} delivered, no double assignment, no rider over capacity, nothing stuck`);
 process.exit(problems.length ? 1 : 0);

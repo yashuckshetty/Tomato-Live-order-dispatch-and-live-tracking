@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { north, startStack, type Person, type Stack } from './helpers.js';
 
@@ -194,4 +196,20 @@ it('documents the whole contract in OpenAPI', async () => {
     expect(Object.keys(paths)).toContain(p);
   }
   expect(JSON.stringify(paths['/api/orders'])).toContain('Paneer Tikka');
+});
+
+it('accepts an action request with an empty chunked body and no content type, as an HTTP/2 proxy sends it', async () => {
+  await s.app.listen({ port: 0, host: '127.0.0.1' });
+  const { port } = s.app.server.address() as AddressInfo;
+  const send = (payload: string) =>
+    new Promise<number>((resolve, reject) => {
+      const req = request(
+        { port, method: 'POST', path: `/api/riders/${rider.id}/offers/none/accept`, headers: { authorization: `Bearer ${rider.token}`, 'transfer-encoding': 'chunked' } },
+        (res) => (res.resume(), resolve(res.statusCode!)),
+      );
+      req.on('error', reject);
+      req.end(payload);
+    });
+  expect(await send('')).toBe(404); // reached the handler: no such offer
+  expect(await send('{broken')).toBe(400);
 });

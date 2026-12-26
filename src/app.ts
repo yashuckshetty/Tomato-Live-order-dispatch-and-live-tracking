@@ -87,18 +87,24 @@ export async function buildApp(cfg: Config): Promise<{ app: App; ctx: Ctx }> {
     };
     loopDelay.reset();
     const started = performance.now();
-    const up = (name: string, p: Promise<unknown>) =>
-      p.then(
-        () => {
-          load[`${name}_ms`] = Math.round(performance.now() - started);
-          return 'up';
-        },
-        (err) => {
-          req.log.error({ err: err.message }, 'health check failed');
-          return 'down';
-        },
-      );
-    const [postgres, redis] = await Promise.all([up('postgres', ctx.db.query('SELECT 1')), up('redis', ctx.redis.ping())]);
+    /** Runs one check. The databases also report their own uptime, which shows a restart or a sleep. */
+    const check = async (name: string, uptime: () => Promise<number>) => {
+      try {
+        load[`${name}_uptime_s`] = await uptime();
+        load[`${name}_ms`] = Math.round(performance.now() - started);
+        return 'up';
+      } catch (err) {
+        req.log.error({ err: (err as Error).message, check: name }, 'health check failed');
+        return 'down';
+      }
+    };
+    const [postgres, redis] = await Promise.all([
+      check('postgres', async () => {
+        const { rows } = await ctx.db.query('SELECT extract(epoch FROM now() - pg_postmaster_start_time())::int AS s');
+        return rows[0].s;
+      }),
+      check('redis', async () => Number(/uptime_in_seconds:(\d+)/.exec(await ctx.redis.info('server'))?.[1])),
+    ]);
     const ok = postgres === 'up' && redis === 'up';
     return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', postgres, redis, load });
   });

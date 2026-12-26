@@ -33,6 +33,8 @@ const count = { ignored: 0, declined: 0, lateRefused: 0, theftRefused: 0, double
 const owner = new Map<string, string>(); // order -> rider who accepted it
 const readyAt = new Map<string, number>();
 const toOffer: number[] = [];
+const firstOffer = new Map<string, number>();
+const dispatchTime: number[] = []; // by the server's clock only, so without any network time
 const orders: { id: string; customer: Person }[] = [];
 const sideWork: Promise<unknown>[] = [];
 let finished = false;
@@ -73,6 +75,7 @@ async function runRider(rider: Person, index: number) {
       seen.add(offer.offer_id);
       const since = readyAt.get(offer.order_id);
       if (since) {
+        firstOffer.set(offer.order_id, new Date((offer as any).expires_at).getTime() - 30_000); // the server's time of offering
         toOffer.push(Date.now() - since);
         readyAt.delete(offer.order_id); // only the first offer counts
       }
@@ -151,6 +154,7 @@ for (let i = 0; i < orders.length; i += 25) {
     orders.slice(i, i + 25).map(async ({ id, customer }) => {
       const { body } = await call('GET', `/api/orders/${id}`, { token: customer.token });
       if (body.status !== 'DELIVERED') stuck++;
+      if (body.ready_at && firstOffer.has(id)) dispatchTime.push(firstOffer.get(id)! - new Date(body.ready_at).getTime());
       if (body.rider_id !== owner.get(id)) problem(`order ${id}: server says rider ${body.rider_id}, simulator says ${owner.get(id)}`);
     }),
   );
@@ -177,7 +181,8 @@ if (args.db) {
 }
 
 console.log(`\n${JSON.stringify(count)}`);
-console.log(`READY to first offer seen (riders poll every 1s): p50 ${percentile(toOffer, 0.5)} ms, p95 ${percentile(toOffer, 0.95)} ms, max ${percentile(toOffer, 1)} ms`);
+console.log(`READY to first offer, server clock (n=${dispatchTime.length}): p50 ${percentile(dispatchTime, 0.5)} ms, p95 ${percentile(dispatchTime, 0.95)} ms, max ${percentile(dispatchTime, 1)} ms`);
+console.log(`READY to first offer seen by the rider (polls every 1s, includes network): p50 ${percentile(toOffer, 0.5)} ms, p95 ${percentile(toOffer, 0.95)} ms, max ${percentile(toOffer, 1)} ms`);
 console.log(`${latencies.length} requests: p50 ${percentile(latencies, 0.5)} ms, p95 ${percentile(latencies, 0.95)} ms, p99 ${percentile(latencies, 0.99)} ms`);
 if (serverTimes.length) console.log(`  of which inside the server: p50 ${percentile(serverTimes, 0.5)} ms, p95 ${percentile(serverTimes, 0.95)} ms, p99 ${percentile(serverTimes, 0.99)} ms`);
 console.log(`worst server gauges: ${JSON.stringify(worst)}`);

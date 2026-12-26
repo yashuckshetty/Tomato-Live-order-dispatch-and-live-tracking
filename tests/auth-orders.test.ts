@@ -213,3 +213,11 @@ it('accepts an action request with an empty chunked body and no content type, as
   expect(await send('')).toBe(404); // reached the handler: no such offer
   expect(await send('{broken')).toBe(400);
 });
+
+it('health reports both databases, their uptime and the queue for connections', async () => {
+  const { status, body } = await s.call('GET', '/health');
+  expect(status).toBe(200);
+  expect(body).toMatchObject({ status: 'ok', postgres: 'up', redis: 'up', load: { db_waiting: 0 } });
+  expect(body.load.postgres_uptime_s).toBeGreaterThan(0);
+  expect(body.load.redis_uptime_s).toBeGreaterThan(0);
+});

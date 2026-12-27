@@ -4,36 +4,48 @@ Order dispatch and live tracking backend for a food delivery service. When food 
 
 - **Live URL:** https://tomato-live-order-dispatch-and-live-trackin-production-d545d205.up.railway.app
 - **API docs:** [/docs](https://tomato-live-order-dispatch-and-live-trackin-production-d545d205.up.railway.app/docs), and server health with load figures at [/health](https://tomato-live-order-dispatch-and-live-trackin-production-d545d205.up.railway.app/health)
+- [ARCHITECTURE.md](ARCHITECTURE.md): diagram, data model, trade-offs
 - [ASSUMPTIONS.md](ASSUMPTIONS.md): how open points in the brief were settled, with accepted request formats
 - [WALKTHROUGH.md](WALKTHROUGH.md): how it works and why, feature by feature
 
 **Stack:** Node.js 22, TypeScript, Fastify, PostgreSQL, Redis, BullMQ, Zod, Vitest.
 
-## Architecture
+## Test logins
 
-```mermaid
-flowchart LR
-  C[Customer] -->|orders, support| API
-  R[Restaurant] -->|status| API
-  P[Payment provider] -->|signed webhook| API
-  D[Rider] -->|pings, accept| API
-  subgraph App[One deployable]
-    API[HTTP API]
-    W[Dispatch worker and 1s sweep]
-    T[Tracking gateway, SSE]
-  end
-  API -->|orders, offers| PG[(PostgreSQL)]
-  API -->|wake job| Q[(Redis: BullMQ)]
-  Q --> W
-  W -->|locks, slots, offers| PG
-  API -->|pings| G[(Redis: GEO)]
-  W -->|nearest online riders| G
-  API -->|events| PS[(Redis: pub/sub)]
-  PS --> T
-  T -->|status, location, ETA| C
+These work on the live URL. Log in with `POST /api/auth/login`.
+
+| Role | Email | Password |
+|---|---|---|
+| Customer | `customer@example.com` | `tomato-demo` |
+| Restaurant | `restaurant@example.com` | `tomato-demo` |
+| Rider (capacity 2) | `rider@example.com` | `tomato-demo` |
+
+```bash
+URL=https://tomato-live-order-dispatch-and-live-trackin-production-d545d205.up.railway.app
+curl -X POST $URL/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"customer@example.com","password":"tomato-demo"}'
 ```
 
-PostgreSQL holds the truth. Queue jobs are only signals: if one is lost, the sweep finds the work in PostgreSQL within about a second.
+The reply holds the account's `id` and `token`. The restaurant's `id` is the `restaurant_id` for an order. In `/docs`, paste the token under **Authorize**. There is no public admin login, because an admin can change any order. For many accounts at once, use `POST /api/eval/actors`.
+
+## Feature status
+
+| Requirement | Status | Checked by |
+|---|---|---|
+| M1 Auth, roles, validation, one error format | Working live | Smoke test |
+| M2 State machine, idempotent orders | Working live | Smoke test |
+| M3 Rider locations, offline after 60s | Working live | Smoke test |
+| M4 Dispatch, 30s offers, capacity | Working live | Smoke test, 300-order simulation |
+| M5 Live tracking with ETA (SSE) | Working live | Smoke test, simulation |
+| M6 Signed payment webhook | Working live | Smoke test |
+| M7 AI support, delay reasons | Working live | Smoke test. The ops list `/api/admin/delays` is covered by local tests only |
+| G1 Race tests | Done | `npm test`, on real PostgreSQL and Redis |
+| G2 Simulator | Done | Run locally and against the live URL |
+| Bonus: rate limiting, batching, surge | Working live | Smoke test |
+
+## Architecture
+
+One deployable: HTTP API, dispatch worker and tracking gateway, on PostgreSQL and Redis. PostgreSQL holds the truth. Queue jobs are only signals: if one is lost, a sweep finds the work in PostgreSQL within about a second. The diagram, data model and trade-offs are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Run it locally
 
@@ -165,3 +177,24 @@ If no rider within 5 km has a free slot and at least 5 orders are waiting in tha
 - **No location history is kept.** Only the latest position is stored.
 - **Refunds are only marked** as due.
 - **The live demo runs on a free plan.** The host puts PostgreSQL to sleep every few minutes; requests wait while it wakes, usually a second or two. Redis has no disk there, so a Redis restart forgets rider positions until the next ping. Orders are safe in PostgreSQL.
+
+## AI usage log
+
+AI tools are allowed in this round. This project was built with **Claude Code** (model Claude Opus 5.6).
+
+| Stage | What the AI did | What I did |
+|---|---|---|
+| Planning | Analysed the brief, proposed the design and schema | Set the requirements and working rules, approved the plan |
+| Code | Wrote the application code | Set the order of work: core first, then the bonuses |
+| Tests | Wrote the tests, simulator and smoke test, and ran them | Required real databases, live runs and honest results |
+| Deployment | Prepared the Dockerfile, diagnosed problems on the live server | Set up Railway, the databases and the secrets |
+| Docs | Wrote these documents | |
+
+Bugs that testing exposed in the AI's own code, and that were then fixed:
+
+- Abandoned orders were retried so often that new orders waited too long.
+- A database restart crashed the app, and later still caused 503 errors under load.
+- Parallel accepts by one rider could deadlock after batching was added.
+- The first support limit was too low for normal use.
+
+In the product itself, the LLM (Groq, with a template as fallback) only writes the wording of support answers. Status, ETA and delay reason always come from the database and fixed rules.
